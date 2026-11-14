@@ -1,4 +1,4 @@
-/* The layout sweep (0.3.5-rc3), included by sim2.c: every screen through the realistic extremes of what it shows,
+/* The layout sweep (0.4.0), included by sim2.c: every screen through the realistic extremes of what it shows,
  * fed through the real protocol lines. For every frame, every visible text, icon and graphic (bars, sliders,
  * switches, images, small plain boxes) is rendered alone with lv_snapshot, so its real ink is known, then:
  *   overlap  no two inks touch where one of them is text or an icon (alpha >= 64 in both);
@@ -117,7 +117,7 @@ static void add_ink(lv_obj_t *o, bool text, bool arc)
     }
     k->cut = !lv_area_is_in(&k->ink, &k->vis, 0);
     /* A snapshot only shows what the label draws, so an icon glyph wider than its label's draw area looks fine in
-     * it: check the glyph's real ink from the font (the 0.3.5-rc3 fan-icon bug: advance 10.8 px, ink 17 px). */
+     * it: check the glyph's real ink from the font (the 0.4.0 fan-icon bug: advance 10.8 px, ink 17 px). */
     k->glyph_cut = false;
     const lv_font_t *f = text ? lv_obj_get_style_text_font(o, 0) : NULL;
     if (f == &font_icon18 || f == &font_icon28 || f == &font_icon36 || f == &font_icon64 || f == &font_icon18x ||
@@ -563,7 +563,7 @@ static void sweep_settings(void)
     static const char *links[] = {"connected", "no data since boot", "no data for 119 s", "no data for 119 min", "no data for 48 h"};
     static const size_t frees[] = {9 * 1024, 99 * 1024, 999 * 1024};
     for (int i = 0; i < 5; i++) {
-        lv_label_set_text(lv_obj_get_child(info, 1 + 2 * INFO_FW), i ? "0.3.10-rc12" : "0.3.5-rc3");
+        lv_label_set_text(lv_obj_get_child(info, 1 + 2 * INFO_FW), i ? "0.3.10-rc12" : "0.4.0");
         lv_label_set_text(lv_obj_get_child(info, 1 + 2 * INFO_UP), ups[i % 4]);
         lv_label_set_text(lv_obj_get_child(info, 1 + 2 * INFO_RST), rsts[i]);
         lv_label_set_text(lv_obj_get_child(info, 1 + 2 * INFO_LINK), links[i]);
@@ -660,7 +660,7 @@ static void sweep_badge_dark(void)
     assert(dark);
     feed("PWR on");
     run(800);
-    assert(!dark && active_tile() == TILE_CLOCK);
+    assert(!dark && active_tile() == TILE_STATS); /* rc4: wakes on the tile it went dark on, top bar included */
     sweep_check("dark", 0, "wake");
     setting_set(SET_SLEEP, 0);
     run(1600);

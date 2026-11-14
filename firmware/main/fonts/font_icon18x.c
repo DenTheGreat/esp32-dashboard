@@ -2,7 +2,7 @@
  * Size: 18 px
  * Bpp: 4
  * Opts: tools/fonts/ttf2lvgl.py JetBrainsMonoNerdFont-Regular.ttf 18 font_icon18x --range 0xF0379 --range 0xF00AF
- * adv_w widened to each glyph's ink (0.3.5-rc3): Nerd Font icons are double-width in a monospace font, so
+ * adv_w widened to each glyph's ink (0.4.0): Nerd Font icons are double-width in a monospace font, so
  * their advance was half their width and the next item in a row was drawn over the icon.
  ******************************************************************************/
 

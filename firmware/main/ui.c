@@ -252,8 +252,8 @@ void ui_create(void)
 
 /* Dark (link.c: the PC is off): the backlight to 0 by bl_set(), i.e. LEDC duty 0 with the pin low and no PWM, as
  * before the first frame at boot; no redraws (invalidation off, so LVGL renders nothing); touch off (the GT911's
- * ghost touches must neither act nor wake it). Waking is like a boot: the clock tile, drawn in full, then the stored
- * brightness faded in. */
+ * ghost touches must neither act nor wake it). Waking keeps the tile it went dark on (the panel never rebooted;
+ * owner 14.11.2026: "shows same screen"), drawn in full, then the stored brightness faded in. */
 void ui_set_dark(bool on)
 {
     lv_display_t *disp = lv_obj_get_display(tv);
@@ -267,7 +267,7 @@ void ui_set_dark(bool on)
         lv_display_enable_invalidation(disp, false);
         return;
     }
-    lv_tileview_set_tile_by_index(tv, TILE_CLOCK, 0, LV_ANIM_OFF);
+    bar_fade(lv_obj_get_scroll_x(tv), TILE_CLOCK * 480); /* the top bar as the kept tile needs it */
     lv_display_enable_invalidation(disp, true);
     lv_obj_invalidate(lv_screen_active());
     shown_sec = -1; /* both clocks catch up on the next tick */

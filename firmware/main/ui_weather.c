@@ -14,7 +14,7 @@
 
 #define RAIN_SHOWN 30 /* rain probability % at which the umbrella appears */
 
-/* Below the top bar since 0.3.5-rc3: the content box starts at CONTENT_Y; the daily rows went from 38 to 32 px. */
+/* Below the top bar since 0.4.0: the content box starts at CONTENT_Y; the daily rows went from 38 to 32 px. */
 #define CONTENT_Y 32
 #define DETAILS_Y 92
 #define HOURLY_Y 128

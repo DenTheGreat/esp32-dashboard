@@ -7,7 +7,7 @@
  *   W<json>   weather (<= 1023 bytes)          -> no reply on success
  *   AB/AD/AE  cover art transfer (RGB565, base64, CRC-32) -> `ERR art` only on failure
  *   B planted <ms> <total_ms> <margin_ms> <0|1> / B clear <result>   the CS2 bomb overlay (ui_bomb.c); `ERR bomb` if malformed
- *   PWR off   the PC is shutting down: dark (ui_set_dark), with "Sleep with PC" on (0.3.5)
+ *   PWR off   the PC is shutting down: dark (ui_set_dark), with "Sleep with PC" on (0.4.0)
  *   PWR on    (and any other host line) the PC is on: wakes a dark panel
  * With "Sleep with PC" on, the panel also goes dark after DARK_AFTER_US without a host line (suspend, a crash, a host
  * that died before `PWR off`), counted from the later of that line and the switch turning on. READY keeps repeating
@@ -19,7 +19,7 @@
  * has come from the host for that long (0.3.2): a host that opened the port without resetting the panel
  * still learns what is on the other end without writing first. The heap fields are diagnostics.
  * `HEAP ...` (the same fields plus uptime) goes out every HEAP_EVERY_US, so the host's journal shows the panel's
- * memory over uptime without anyone opening the port. Both end in `rst=<reason>` (0.3.5), esp_reset_reason() by
+ * memory over uptime without anyone opening the port. Both end in `rst=<reason>` (0.4.0), esp_reset_reason() by
  * name, so a brownout or watchdog reboot shows in the journal.
  * cJSON allocates in PSRAM: each S/M/W/X parse is a burst of small blocks, which in internal RAM would compete with
  * LVGL's render scratch on the other core and fragment the heap.

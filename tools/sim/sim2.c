@@ -1,4 +1,4 @@
-/* Host renderer for the dash UI (0.3.5): draws tiles into a 480x480 RGB565 buffer and dumps raw frames.
+/* Host renderer for the dash UI (0.4.0): draws tiles into a 480x480 RGB565 buffer and dumps raw frames.
  * link.c is compiled in (host stubs in inc/), so real protocol lines go through the firmware's parser.
  * backlight.c and settings.c are linked too, against the LEDC, NVS and esp_timer fakes below (as
  * tools/sim-bedside does): boot fade-in, the brightness slider, its debounced NVS write and the reboot.
@@ -108,7 +108,7 @@ static int duty_log[8192], duty_n;
 static void run(int ms);
 static uint32_t tick_cb(void) { return now_ms; }
 static int tx, ty; static bool tdown;
-enum { TILE_SETTINGS, TILE_CONTROLS, TILE_CLOCK, TILE_STATS, TILE_WEATHER, TILE_COUNT }; /* ui.c's order (0.3.5) */
+enum { TILE_SETTINGS, TILE_CONTROLS, TILE_CLOCK, TILE_STATS, TILE_WEATHER, TILE_COUNT }; /* ui.c's order (0.4.0) */
 static void touch_read(lv_indev_t *i, lv_indev_data_t *d) { d->point.x = tx; d->point.y = ty; d->state = tdown ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED; }
 static lv_obj_t *tv(void) { return lv_obj_get_child(lv_screen_active(), 0); }
 static int active_tile(void) { return lv_obj_get_index(lv_tileview_get_tile_active(tv())); }
@@ -529,7 +529,7 @@ static void bomb_test(void)
     printf("bomb overlay ok\n");
 }
 
-/* ---------- the settings tile (0.3.5) ---------- */
+/* ---------- the settings tile (0.4.0) ---------- */
 #define BOMB_CARD_Y 146  /* the bomb timer card: y 112..180 */
 #define HOME_CARD_Y 222  /* the back-to-clock card: y 188..256 */
 #define SLEEP_CARD_Y 298 /* the sleep-with-PC card: y 264..332 */
@@ -747,7 +747,7 @@ static void settings_test(void)
 
 static int readies(void);
 
-/* "Sleep with PC" (0.3.5): `PWR off`, or 60 s without a host line, makes the panel dark: backlight to duty 0 (the pin
+/* "Sleep with PC" (0.4.0): `PWR off`, or 60 s without a host line, makes the panel dark: backlight to duty 0 (the pin
  * low, no PWM, the fade timer stopped), nothing redrawn, touch ignored, READY still repeating. Any other host line wakes
  * it on the clock tile, the light fading in only after that tile is drawn. Off, neither darkens it. Leaves sleep off. */
 static void dark_test(void)
@@ -795,7 +795,8 @@ static void dark_test(void)
     printf("wake: drawn before the light; fade-in %d ms\n", fade_ms(+1));
     shot("q1_wake_on_clock");
 
-    /* PWR off: dark at once, from any tile; a tap on a switch while dark changes nothing; PWR on wakes it on the clock. */
+    /* PWR off: dark at once, from any tile; a tap on a switch while dark changes nothing; PWR on wakes it on the same
+     * tile (it never rebooted). */
     tile(TILE_SETTINGS);
     feed("PWR off");
     assert(dark);
@@ -804,7 +805,8 @@ static void dark_test(void)
     run(2000);
     assert(dark && setting_get(SET_SLEEP) == 1);
     feed("PWR on"); run(800);
-    assert(!dark && active_tile() == TILE_CLOCK); at_level(bright);
+    assert(!dark && active_tile() == TILE_SETTINGS); at_level(bright);
+    printf("wake: back on the tile it went dark on\n");
     /* Lines keep it awake: 3 min of S lines, no dark. */
     for (int i = 0; i < 180; i++) { feed(S_REAL); run(1000); }
     assert(!dark);
@@ -832,7 +834,7 @@ static void ready_again_test(void)
     assert(readies() == 0);
     run(1950); assert(readies() == 0);           /* 2.95 s since the last host line */
     run(100); assert(readies() == 1);            /* 3 s: READY again */
-    assert(strstr(sim_tx_log, "READY dash 0.3.5-sim heap int=40000/30000 min=35000 psram=7000000 lvgl_stack_free=0 rst=POWERON\n"));
+    assert(strstr(sim_tx_log, "READY dash 0.4.0-sim heap int=40000/30000 min=35000 psram=7000000 lvgl_stack_free=0 rst=POWERON\n"));
     run(2900); assert(readies() == 1);
     sim_reset_reason = ESP_RST_BROWNOUT;
     run(200); assert(readies() == 2);            /* then every 3 s */
@@ -958,7 +960,7 @@ static void threads_render_test(void)
     printf("thread counts ok\n");
 }
 
-/* The controls tile on any PC (0.3.5-rc3): 0, 1, 2, 3 and 5 outputs (chips, icons, "+N"), no mic; a chip tap sends
+/* The controls tile on any PC (0.4.0): 0, 1, 2, 3 and 5 outputs (chips, icons, "+N"), no mic; a chip tap sends
  * `CMD out <i>`. */
 static void audio_renders(void)
 {
@@ -1107,11 +1109,11 @@ int main(void)
     threads_parse_test();
     printf("baud %d, first tx (READY) at %d\n", sim_baud, sim_first_tx_baud);
     assert(sim_baud == 460800 && sim_first_tx_baud == 460800);
-    assert(!strncmp(sim_tx_log, "READY dash 0.3.5-sim heap int=", 30));
+    assert(!strncmp(sim_tx_log, "READY dash 0.4.0-sim heap int=", 30));
     run(200);
     assert(active_tile() == TILE_CLOCK); /* boots on the clock */
     shot("a0_clock_unsynced");
-    assert(!strcmp(info_text(INFO_LINK), "no data since boot") && !strcmp(info_text(INFO_FW), "0.3.5-sim") &&
+    assert(!strcmp(info_text(INFO_LINK), "no data since boot") && !strcmp(info_text(INFO_FW), "0.4.0-sim") &&
            !strcmp(info_text(INFO_RST), "POWERON"));
     tile(TILE_SETTINGS); shot("p0_settings_boot"); tile(TILE_CLOCK);
     feed("T1794573070");

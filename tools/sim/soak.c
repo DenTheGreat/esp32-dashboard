@@ -412,7 +412,7 @@ int main(int argc, char **argv)
         if (s % 3600 == 0) feed("T1794576670");
         if (swipe_s > 0 && s % swipe_s == 0) {
             int t = active_tile();
-            swipe(t == 0 ? 1 : t == 4 ? -1 : rnd(2) ? 1 : -1); /* 5 tiles since 0.3.5 */
+            swipe(t == 0 ? 1 : t == 4 ? -1 : rnd(2) ? 1 : -1); /* 5 tiles since 0.4.0 */
         }
         run(1000);
         if (s % 900 == 0) {

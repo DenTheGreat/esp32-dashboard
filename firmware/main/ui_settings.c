@@ -1,5 +1,5 @@
 /**
- * Tile 0 (0.3.5): the panel's own settings, stored in NVS by settings.c, and a read-only info card.
+ * Tile 0 (0.4.0): the panel's own settings, stored in NVS by settings.c, and a read-only info card.
  *   Brightness     the slider from the controls tile (0.3.2), moved as it was: 5-100 % (perceptual, backlight.c),
  *                  live while dragging, saved once it has been still for a moment. It works without the PC.
  *   Bomb timer     the CS2 countdown overlay (ui_bomb.c) on/off, default on.
@@ -25,7 +25,7 @@
 #define TOGGLE_H 68
 #define TOGGLE_Y(i) (CARD_Y + BRIGHT_H + CARD_GAP + (i) * (TOGGLE_H + CARD_GAP))
 #define INFO_Y TOGGLE_Y(3)
-#define INFO_H (448 - INFO_Y) /* ends where the controls tile's cards ended before 0.3.5, above the page dots */
+#define INFO_H (448 - INFO_Y) /* ends where the controls tile's cards ended before 0.4.0, above the page dots */
 #define INFO_ROW_Y 20
 #define INFO_ROW_H 24
 #define BRIGHT_FADE_MS 120 /* a jump to a tapped spot on the track (the bedside's preview fade) */
@@ -190,7 +190,7 @@ void settings_tile_build(lv_obj_t *tile)
     toggle_build(&home_toggle, tile, TOGGLE_Y(1), SET_HOME, "Back to clock", "after 1 min without touch");
     toggle_build(&sleep_toggle, tile, TOGGLE_Y(2), SET_SLEEP, "Sleep with PC", "screen off when the PC shuts down");
 
-    /* Firmware    0.3.5-rc1      Uptime        2 h 14 min
+    /* Firmware    0.4.0      Uptime        2 h 14 min
      * Last reset  POWERON        Internal RAM  131 KB free
      * PC link     connected                                   */
     lv_obj_t *card = ui_card(tile, CARD_X, INFO_Y, CARD_W, INFO_H);

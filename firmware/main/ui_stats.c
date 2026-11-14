@@ -1,6 +1,6 @@
 /**
  * Tile 3: four cards fed by `S`, below the top bar (ui_bar.c, which carries the clock, rates, date and link state
- * since 0.3.5-rc3): CPU and GPU arc gauges (the CPU card adds a thin bar per logical CPU, the GPU card power and
+ * since 0.4.0): CPU and GPU arc gauges (the CPU card adds a thin bar per logical CPU, the GPU card power and
  * clocks), memory (htop's breakdown, swap, VRAM, DIMM temperatures), and a 2-column storage grid of up to 8 drives.
  * Temperatures are coloured mint / amber / red, loads glide over 300 ms; everything else is grayscale.
  */

@@ -17,7 +17,7 @@ typedef struct {
     float gpu_sclk, gpu_mclk; /* MHz */
     float gpu_vram, gpu_vramt; /* GiB */
     float net_rx, net_tx;     /* bytes/s */
-    float ram_used, ram_total, ram_pct;        /* GiB, %: htop's "used" (0.3.5-rc3) */
+    float ram_used, ram_total, ram_pct;        /* GiB, %: htop's "used" (0.4.0) */
     float ram_buf, ram_shared, ram_cache, ram_cmp; /* GiB: htop's buffers, shared, cache, compressed (zswap) */
     float swap_used, swap_total;               /* GiB; swap_total 0 or NAN = no swap */
     float dimm[DIMM_MAX];

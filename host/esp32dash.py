@@ -7,10 +7,12 @@ thread, no subprocesses.
 """
 import argparse
 import base64
+import bisect
 import collections
 import datetime
 import glob
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -18,6 +20,7 @@ import queue
 import atexit
 import re
 import select
+import shutil
 import signal
 import statistics
 import struct
@@ -42,6 +45,7 @@ RETRY_MAX = 60.0
 LONG_SESSION = 30.0   # a session this long resets the backoff
 READY_RE = re.compile(rb"READY ([A-Za-z0-9_.-]+)")
 TIME_RESYNC = 3600.0  # resend T hourly
+ERR_EVERY = 10.0      # s: each kind of panel ERR line is journalled at most this often (with a count of the rest)
 MAX_S = 1023          # bytes allowed after the leading 'S'
 DISK_RE = re.compile(r"^(nvme\d+n\d+|sd[a-z])$")
 
@@ -1072,6 +1076,187 @@ BOMB_MARGIN_DEFAULT = 1.0   # s: how early the hints switch until BOMB_CAL_MIN e
 BOMB_MARGIN_FLOOR = 0.1     # s: never less, however tight the measurements
 BOMB_PANEL_PATH = 0.05      # s: USB, the panel's <= 20 ms read and a frame, which the panel cannot correct for
 BOMB_GAME_ERROR = 0.1       # s: the error shown while the game itself sends the countdown (phase_countdowns)
+GAME_ZERO_EARLY = 1.0       # s: phase_countdowns reaches 0 this long before the detonation (measured, spectators)
+# Beep sync (optional: numpy + scipy). The C4 beeps on a fixed schedule from the real plant: t(n+1) = t(n) +
+# max(0.1 + 0.9 * (40 - t(n)) / 40, 0.15), the first beep at t = 0.667 s. c4audio.py (a child process while a bomb
+# ticks) hears them in CS2's own audio stream; fitted to the schedule, they put the detonation within ~10 ms, where
+# the plant report alone is off by up to 0.75 s. Constants measured from CS2's stream on 14.11.2026 (PROTOCOL.md).
+C4AUDIO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "c4audio.py")  # None: beep sync off
+BEEP_FIRST = 0.667          # s: the first beep's time in the schedule
+BEEP_TO_BOOM = 39.97        # s: first beep to the explosion sound's onset (4 rounds: 39.966-39.980)
+AUDIO_LATENCY = 0.04        # s: the explosion sound reaches the capture this long after the "exploded" report
+                            # (12 explosions: 0.032-0.048); beep times are moved back by it onto the GSI clock
+AUDIO_ERROR = 0.02          # s: how far those two constants may be off, together
+BEEP_TOL = 0.035            # s: a beep farther than this from its slot is an outlier
+BEEP_NOISE = 0.008          # s: a beep's own timing error (fits: 7-9 ms rms); a fit's rms is taken as at least this
+BEEP_MIN = 2                # beeps on consecutive slots of the schedule before a first sync, ...
+BEEP_SHARE = 0.6            # ... which places at least this share of the beeps heard (a real C4 beeps in every slot)
+BEEP_RMS_MAX = 0.02         # s: a looser fit is no sync
+BEEP_AMBIG = 1e-3           # s^2: the best fit must beat every other placement by this cost (about one beep)
+BEEP_FIRM = 8               # beeps: from here the sync is only refined, no longer searched
+BEEP_SEARCH = 12            # the search places the latest this many beeps (it costs ~beeps^2)
+BEEP_PRIOR = (-1.0, 1.05)   # s: the first beep around the plant report (players: -0.7 to +0.75 measured)
+BEEP_PRIOR_GAME = 0.2       # s: ... either side of where the game's countdown puts it (spectators)
+BEEP_RESEND = 0.005         # s: a re-sync that moves the detonation less than this is not sent to the panel
+BOOM_GRACE = 1.0            # s: listen on after "exploded", for the explosion's onset in the journal
+BOOM_NEAR = 1.0             # s: a loud onset this close to the prediction is the explosion
+
+
+def c4_beeps():
+    """The C4's beep schedule: each beep's time after the first one (s), up to the explosion."""
+    t, out = BEEP_FIRST, []
+    while t < BEEP_FIRST + BEEP_TO_BOOM:
+        out.append(t - BEEP_FIRST)
+        t += max(0.1 + 0.9 * (40 - t) / 40, 0.15)
+    return out
+
+
+C4_BEEPS = c4_beeps()
+
+
+def beep_slot(r):
+    """The schedule slot nearest to r seconds after the first beep."""
+    j = bisect.bisect_left(C4_BEEPS, r)
+    if j == len(C4_BEEPS) or (j > 0 and r - C4_BEEPS[j - 1] < C4_BEEPS[j] - r):
+        j -= 1
+    return j
+
+
+def beep_eval(beeps, fb):
+    """The placement "first beep at fb", refined: (cost, fb, rms, [(beep, slot) of the inliers]), or None.
+    fb is the median over the inliers (one stray inlier barely moves it); the cost counts each outlier as BEEP_TOL."""
+    inl = []
+    for _ in range(4):
+        inl = [(t, k) for t in beeps for k in (beep_slot(t - fb),) if abs(t - fb - C4_BEEPS[k]) <= BEEP_TOL]
+        if not inl:
+            return None
+        new = statistics.median(t - C4_BEEPS[k] for t, k in inl)
+        if abs(new - fb) < 1e-6:
+            break
+        fb = new
+    inl = [(t, k) for t in beeps for k in (beep_slot(t - fb),) if abs(t - fb - C4_BEEPS[k]) <= BEEP_TOL]
+    if not inl:
+        return None
+    cost = sum(min((t - fb - C4_BEEPS[beep_slot(t - fb)]) ** 2, BEEP_TOL ** 2) for t in beeps)
+    rms = (sum((t - fb - C4_BEEPS[k]) ** 2 for t, k in inl) / len(inl)) ** 0.5
+    return cost, fb, rms, inl
+
+
+def beep_fits(beeps, lo, hi):
+    """Every distinct placement of the beeps on the schedule with the first beep in [lo, hi], best first."""
+    out = []
+    for b in beeps:
+        for n in range(bisect.bisect_left(C4_BEEPS, b - hi), bisect.bisect_right(C4_BEEPS, b - lo)):
+            f = beep_eval(beeps, b - C4_BEEPS[n])
+            if f and lo <= f[1] <= hi and all(abs(f[1] - g[1]) >= 0.02 for g in out):
+                out.append(f)
+    return sorted(out, key=lambda f: f[0])
+
+
+def beep_sync(beeps, lo, hi, cur=None):
+    """The sync after a new beep, as beep_eval's tuple, or None. A first sync needs BEEP_MIN beeps that fit within
+    BEEP_RMS_MAX, and no other placement within BEEP_AMBIG of its cost. The sync so far (`cur`) stays unless another
+    placement beats it by BEEP_AMBIG, so a false detection (an outlier of `cur`) never moves it; from BEEP_FIRM beeps
+    on it is only refined."""
+    if cur is not None and len(cur[3]) >= BEEP_FIRM:
+        f = beep_eval(beeps, cur[1])
+        return f if f is not None and abs(f[1] - cur[1]) < BEEP_TOL else cur
+    recent = beeps[-BEEP_SEARCH:]
+    fits = beep_fits(recent, lo, hi)
+
+    def good(f):
+        return len(f[3]) >= BEEP_MIN and f[2] <= BEEP_RMS_MAX
+
+    def first(f):  # a first sync: a run of BEEP_MIN consecutive slots, and most of what was heard
+        slots = sorted(k for _, k in f[3])
+        run = best_run = 1
+        for a, b in zip(slots, slots[1:]):
+            run = run + 1 if b == a + 1 else 1
+            best_run = max(best_run, run)
+        return good(f) and best_run >= BEEP_MIN and len(f[3]) >= BEEP_SHARE * len(recent)
+
+    def full(f):  # a placement found on the latest beeps, held to all of them
+        return beep_eval(beeps, f[1]) or f
+
+    if cur is not None:
+        mine = min(fits, key=lambda f: abs(f[1] - cur[1]), default=None)
+        if mine is None or abs(mine[1] - cur[1]) >= BEEP_TOL:
+            mine = beep_eval(recent, cur[1]) or cur
+        best = fits[0] if fits else mine
+        if best is not mine and first(best) and mine[0] - best[0] >= BEEP_AMBIG:
+            return full(best)
+        mine = full(mine)
+        return mine if good(mine) else cur
+    if fits and first(fits[0]) and (len(fits) == 1 or fits[1][0] - fits[0][0] >= BEEP_AMBIG):
+        return full(fits[0])
+    return None
+
+
+def slot_ranges(slots):
+    """[0, 1, 2, 5, 7, 8] -> "0-2,5,7-8"."""
+    out, run = [], []
+    for k in sorted(slots):
+        if run and k != run[-1] + 1:
+            out.append(run)
+            run = []
+        run.append(k)
+    if run:
+        out.append(run)
+    return ",".join("%d-%d" % (r[0], r[-1]) if len(r) > 1 else "%d" % r[0] for r in out)
+
+
+class BeepListener:
+    """c4audio.py as a child process while a bomb ticks. Its stdout lines go to handle(generation, words) from a reader
+    thread; the generation tells a stopped child's last lines from the current one's."""
+
+    def __init__(self, handle):
+        self.handle = handle
+        self.proc = None
+        self.gen = 0
+        missing = [m for m in ("numpy", "scipy") if importlib.util.find_spec(m) is None]
+        missing += [c for c in ("pactl", "parec") if shutil.which(c) is None]
+        self.off = None if C4AUDIO is None else ("%s not installed" % "/".join(missing) if missing else
+                                                 None if os.path.exists(C4AUDIO) else "%s missing" % C4AUDIO)
+
+    def start(self):
+        self.stop()
+        if C4AUDIO is None:
+            return
+        if self.off:
+            log("c4audio", "bomb beep sync off: %s" % self.off)
+            return
+        self.gen += 1
+        try:
+            self.proc = proc = subprocess.Popen([sys.executable, C4AUDIO], stdout=subprocess.PIPE,
+                                                stdin=subprocess.DEVNULL, text=True)
+        except OSError as e:
+            log("c4audio", "bomb beep sync off: %s" % e)
+            return
+        atexit.register(proc.kill)
+        threading.Thread(target=self._read, args=(proc, self.gen), name="c4audio", daemon=True).start()
+
+    def _read(self, proc, gen):
+        try:
+            for line in proc.stdout:
+                self.handle(gen, line.split())
+        except (OSError, ValueError):
+            pass
+        finally:
+            proc.stdout.close()
+            try:
+                proc.wait(2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            atexit.unregister(proc.kill)
+
+    def stop(self):
+        if self.proc is not None:
+            try:
+                self.proc.terminate()
+            except OSError:
+                pass
+            self.proc = None
 
 
 def bomb_cal_load(path):
@@ -1106,6 +1291,15 @@ class Gsi:
         self.pc_note = "absent"  # phase_countdowns in the last post, for the journal
         self.pending = []        # events not yet sent: ("planted", None, pc_note) or ("clear", result, pc_note)
         self.offsets = bomb_cal_load(self.cal_file)
+        self.listener = BeepListener(self.audio)
+        self.beeps = []          # beep times heard during this plant (monotonic, capture clock)
+        self.sync = None         # beep_sync()'s fit, while it holds
+        self.prior = None        # (lo, hi): where the first beep can be, from the plant report
+        self.gsi_det = None      # the detonation as the game state alone puts it (monotonic)
+        self.pred = None         # (detonation, "beep prediction" / "GSI estimate"): what a heard explosion is held to
+        self.sent_det = None     # the beep-synced detonation the panel was last sent
+        self.boom_heard = False
+        self.listen_until = None # stop the listener then (it hears the explosion out after "exploded")
 
     def start(self):
         import http.server
@@ -1143,10 +1337,12 @@ class Gsi:
         return statistics.median(self.offsets) if self.offsets else 0.0
 
     def measured(self):
-        return self.from_game or len(self.offsets) >= BOMB_CAL_MIN
+        return self.sync is not None or self.from_game or len(self.offsets) >= BOMB_CAL_MIN
 
     def margin(self):
         """How early the hints switch (s): the worst error seen around the correction, plus the panel's path."""
+        if self.sync is not None:  # the fit's error (3 sigma of its median) and the constants', plus the panel's path
+            return 3 * 1.25 * max(self.sync[2], BEEP_NOISE) / len(self.sync[3]) ** 0.5 + AUDIO_ERROR + BOMB_PANEL_PATH
         if self.from_game:
             return BOMB_GAME_ERROR + BOMB_PANEL_PATH
         if len(self.offsets) < BOMB_CAL_MIN:
@@ -1183,11 +1379,76 @@ class Gsi:
     def _clear(self, result, now):
         took = now - self.arrival
         event("bomb %s %.2f s after the plant arrived" % (result, took))
+        if self.sync is not None:
+            if result == "exploded":
+                event("bomb exploded report %+.3f s vs the beep prediction (%d beeps)"
+                      % (now - self.pred[0], len(self.sync[3])))
+            self.sync = None
         if result == "exploded" and not self.from_game:
             self._calibrate(now)
         self.planted_at = None
         self.armed = False  # until a round without a bomb is seen again
+        if result == "exploded":
+            self.listen_until = now + BOOM_GRACE  # tick() stops it
+        else:
+            self.listener.stop()
         self._event("clear", result)
+
+    # ---- beep sync ----
+    def _listen(self, now):
+        """A plant: start listening for its beeps."""
+        self.beeps, self.sync, self.sent_det, self.boom_heard, self.listen_until = [], None, None, False, None
+        self.gsi_det = self.planted_at + self.total_ms / 1000
+        self.pred = (self.gsi_det, "GSI estimate")
+        if self.from_game:
+            fb = self.gsi_det + AUDIO_LATENCY - BEEP_TO_BOOM
+            self.prior = (fb - BEEP_PRIOR_GAME, fb + BEEP_PRIOR_GAME)
+        else:
+            self.prior = (now + BEEP_PRIOR[0], now + BEEP_PRIOR[1])
+        self.listener.start()
+
+    def audio(self, gen, words):
+        """A line from c4audio.py (BeepListener's reader thread)."""
+        try:
+            kind, t = words[0], float(words[1]) if len(words) > 1 and words[0] in ("beep", "boom") else None
+        except (IndexError, ValueError):
+            return
+        with self.lock:
+            if gen != self.listener.gen:
+                return
+            if kind == "beep" and self.planted_at is not None:
+                self._beep(t)
+            elif kind == "boom":
+                self._boom(t)
+            elif kind in ("info", "off"):
+                log("c4audio", "c4audio: %s" % " ".join(words[1:]))
+
+    def _beep(self, t):
+        self.beeps.append(t)
+        self.beeps.sort()
+        new = beep_sync(self.beeps, *self.prior, cur=self.sync)
+        if new is None:
+            return
+        self.sync = new
+        det = new[1] + BEEP_TO_BOOM - AUDIO_LATENCY
+        self.pred = (det, "beep prediction")
+        self.planted_at = det - self.total_ms / 1000
+        event("bomb beep sync: beeps %s (%d of %d heard), rms %.1f ms: detonation %.3f s after the plant report, "
+              "GSI estimate %.3f (audio %+.3f s), hints %.2f s early"
+              % (slot_ranges(k for _, k in new[3]), len(new[3]), len(self.beeps), new[2] * 1000,
+                 det - self.arrival, self.gsi_det - self.arrival, det - self.gsi_det, self.margin()))
+        if self.sent_det is None or abs(det - self.sent_det) >= BEEP_RESEND:
+            self.sent_det = det
+            self._event("planted")
+
+    def _boom(self, t):
+        """A loud onset at t: the explosion, if it is near the prediction (journal only)."""
+        heard = t - AUDIO_LATENCY  # on the GSI clock, like the prediction
+        if self.boom_heard or self.pred is None or abs(heard - self.pred[0]) > BOOM_NEAR:
+            return
+        self.boom_heard = True
+        event("bomb explosion heard %+.3f s vs the %s (%.3f s after the plant report)"
+              % (heard - self.pred[0], self.pred[1], heard - self.arrival))
 
     def post(self, p, now):
         """One state post from the game. Returns False if it is not ours (wrong or no token)."""
@@ -1227,24 +1488,30 @@ class Gsi:
                 elif bomb == "planted" and (self.armed or game_left is not None):
                     self.total_ms = C4_MS_BY_MODE.get(mp.get("mode"), C4_MS)
                     self.arrival, self.plant_key, self.from_game = now, key, game_left is not None
-                    if self.from_game:
-                        self.planted_at = now - (self.total_ms / 1000 - game_left)
+                    if self.from_game:  # its 0 comes GAME_ZERO_EARLY before the detonation
+                        self.planted_at = now - (self.total_ms / 1000 - game_left) + GAME_ZERO_EARLY
                     else:
                         self.planted_at = now - self.correction()
+                    self.sync = None
                     event("bomb planted (%s, C4 %d s, %s, hints %.2f s early)" % (
                         mp.get("mode"), self.total_ms // 1000,
                         "countdown from the game" if self.from_game else "plant time from its arrival",
                         self.margin()))
                     self._event("planted")
+                    self._listen(now)
                 elif bomb == "planted" and self.armed is not None:
                     event("bomb already planted when first seen: no timer (its plant time is unknown)")
                     self.armed = None  # said once
                 return True
-            if game_left is not None:  # the game's own countdown: authoritative, re-sync on every update
-                at = now - (self.total_ms / 1000 - game_left)
-                if not self.from_game or abs(at - self.planted_at) > 0.02:
-                    self.planted_at, self.from_game = at, True
-                    self._event("planted")
+            if game_left is not None:  # the game's own countdown: re-sync on every update, unless the beeps hold it
+                at = now - (self.total_ms / 1000 - game_left) + GAME_ZERO_EARLY
+                self.gsi_det = at + self.total_ms / 1000
+                if self.sync is None:
+                    self.pred = (self.gsi_det, "GSI estimate")
+                    if not self.from_game or abs(at - self.planted_at) > 0.02:
+                        self.planted_at = at
+                        self._event("planted")
+                self.from_game = True
             if bomb in ("defused", "exploded"):
                 self._clear(bomb, now)
             elif mp is None:
@@ -1255,6 +1522,9 @@ class Gsi:
 
     def tick(self, now):
         with self.lock:
+            if self.listen_until is not None and now >= self.listen_until:
+                self.listen_until = None
+                self.listener.stop()
             if self.alive and now - self.last_post > GSI_GONE:
                 self.alive = False
                 event("cs2 gone")
@@ -1264,7 +1534,7 @@ class Gsi:
 
     def planted_line(self, now):
         """B planted <ms since the plant> <C4 ms> <hint margin ms> <1 = the error is measured>
-        A negative calibration puts the plant a little in the future; panels up to 0.3.5 reject a negative <ms>
+        A negative calibration puts the plant a little in the future; panels up to 0.4.0 reject a negative <ms>
         (ERR bomb, no timer), so that time goes into the fuse instead: same time left, ms never below 0."""
         ms, total = round((now - self.planted_at) * 1000), self.total_ms
         if ms < 0:
@@ -1699,6 +1969,7 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi):
     sensors.snapshot()  # baseline so the first S has real deltas
     fd = ser.fileno()
     lines = [banner.encode()]  # handled like any later READY: T now, then everything resent
+    errs = {}  # panel ERR kind -> [last journalled, how many since]
     next_s = time.monotonic()
     while True:
         now = time.monotonic()
@@ -1731,7 +2002,7 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi):
                     # gets T and a full resend.
                     ln = ln[m.start():]
                     log("panel", "panel READY: " + ln.strip().decode("ascii", "replace"))
-                    ser.write(("PWR on\n" + t_line() + "\n").encode())  # the PC is on: wakes a dark panel (0.3.5+)
+                    ser.write(("PWR on\n" + t_line() + "\n").encode())  # the PC is on: wakes a dark panel (0.4.0+)
                     last_t = time.monotonic()
                     next_s = last_t + 1
                     media.resync()
@@ -1742,6 +2013,15 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi):
                         ser.write((b + "\n").encode())
                 elif ln.startswith(b"HEAP "):  # the panel's memory every 5 min (0.3.4+): into the journal
                     event("panel " + ln.strip().decode("ascii", "replace"))
+                elif ln.startswith(b"ERR"):  # a line the panel rejected: journalled, each kind at most every ERR_EVERY
+                    text = ln.strip().decode("ascii", "replace")
+                    kind = (text.split() + [""])[1]
+                    t, e = time.monotonic(), errs.setdefault(kind, [None, 0])
+                    if e[0] is None or t - e[0] >= ERR_EVERY:
+                        event("panel %s%s" % (text, " (+%d more since)" % e[1] if e[1] else ""))
+                        e[:] = [t, 0]
+                    else:
+                        e[1] += 1
                 elif ln.startswith(b"CMD "):
                     cmd = ln[4:].strip().decode("ascii", "replace")
                     if cmd in CMDS:

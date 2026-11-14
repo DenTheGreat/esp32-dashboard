@@ -1,5 +1,5 @@
 /**
- * The top bar (0.3.5-rc3): the one status strip, drawn once above the tileview. It shows on every tile but the
+ * The top bar (0.4.0): the one status strip, drawn once above the tileview. It shows on every tile but the
  * clock; its opacity follows the swipe, fully shown one tile away from the clock and gone on it.
  *   Left:  the time, Digital-7 36 (the stats tile's header before rc3).
  *   Right: a flex row of status slots that show and hide by themselves and reflow: network rates, "no PC data",

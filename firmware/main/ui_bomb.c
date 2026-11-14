@@ -9,7 +9,7 @@
  * worst error measured, or a default until it is measured), so the panel never offers a defuse that cannot finish.
  * A measured margin is shown under the bar as "± x.x s"; the bar's marks sit where the hints switch. The owner's pick
  * (13.11.2026): kit-only digits, hint and bar in temperature amber, too-late in red.
- * The settings tile's "Bomb timer" switch (NVS `bomb`, 0.3.5): off, the `B` lines are still tracked (plant time,
+ * The settings tile's "Bomb timer" switch (NVS `bomb`, 0.4.0): off, the `B` lines are still tracked (plant time,
  * result, the stale timeout), but nothing is shown, results included. Switched off while showing, the overlay hides
  * at once; switched on while a countdown is live, it shows with the right remaining time. Tracking runs on
  * timestamps, so while nothing is shown no timer runs.

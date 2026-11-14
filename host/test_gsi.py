@@ -31,6 +31,7 @@ dash = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dash)
 LIVE_GSI_PORT = dash.GSI_PORT  # the live service's listener (3911): never used here
 dash.GSI_PORT = 0
+dash.C4AUDIO = None  # never the beep listener (CS2 audio capture) in a test; test_c4audio.py has it
 import serial  # noqa: E402
 
 
@@ -186,11 +187,12 @@ check("one explosion corrects the start but keeps the default margin", g3.measur
 print("1c. the game's own countdown (phase_countdowns), if it ever comes")
 g = dash.Gsi(port=0, cal_file=os.path.join(TMP, "pc.json"))
 g.post(state(bomb="planted", game_left=31.2), 10.0)  # even without a bomb-less post first: the game says
-check("phase_countdowns sets the start: 8.8 s in, error 0.15 measured", g.take(10.0) == ["B planted 8800 40000 150 1"])
+check("phase_countdowns sets the start: 7.8 s in (its 0 is 1 s before the detonation), error 0.15 measured",
+      g.take(10.0) == ["B planted 7800 40000 150 1"])
 g.post(state(bomb="planted", game_left=30.2), 11.0)
 check("an update that agrees sends nothing", g.take(11.0) == [])
 g.post(state(bomb="planted", game_left=29.0), 11.5)
-check("an update that moves it re-syncs the panel", g.take(11.5) == ["B planted 11000 40000 150 1"])
+check("an update that moves it re-syncs the panel", g.take(11.5) == ["B planted 10000 40000 150 1"])
 g.post(state(rnd_phase="over", bomb="exploded"), 40.0)
 check("no calibration from a game-timed bomb", g.offsets == [] and g.take(40.0) == ["B clear exploded"])
 
@@ -287,9 +289,9 @@ events.clear()
 g.post(state(rnd=6), 200)
 g.post(state(bomb="planted", rnd=6, game_left=39.5), 201)
 check("phase_countdowns, if the game sends it, in the line: phase/ends_in",
-      g.take(201) == ["B planted 500 40000 150 1"] and events[-1].endswith("phase_countdowns=bomb/39.5"), events)
+      g.take(201) == ["B planted 0 40500 150 1"] and events[-1].endswith("phase_countdowns=bomb/39.5"), events)
 check("the line a joining panel gets is journalled too",
-      g.resync(202) == "B planted 1500 40000 150 1" and events[-1].startswith("cs2 B planted ms=1500 "), events[-1])
+      g.resync(202) == "B planted 500 40000 150 1" and events[-1].startswith("cs2 B planted ms=500 "), events[-1])
 events.clear()
 g.tick(240)
 check("a plant the heartbeat abandoned: B clear gone, no post behind it",

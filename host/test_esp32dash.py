@@ -7,7 +7,7 @@ The daemon runs in this process (media, audio and weather stubbed out: no D-Bus,
 and scans a temporary directory that plays /dev/serial/by-path: each `*-port0` symlink points at the
 slave of a pty whose master is a fake board. A fake notices the daemon opening and closing its port,
 answers like the firmware does, and records every byte it is sent:
-  dash 0.3.2   says READY dash at boot and again every 3 s while the host is silent (with 0.3.5's heap and
+  dash 0.3.2   says READY dash at boot and again every 3 s while the host is silent (with 0.4.0's heap and
                rst= fields, which the daemon must not mind)
   dash 0.3.1   says READY dash only at boot, so it is silent until reset
   room         the bedside clock: READY room at boot (its 115200 console reads as garbage at 460800,
@@ -118,8 +118,8 @@ class Fake:
         threading.Thread(target=self._run, daemon=True).start()
 
     def banner(self):
-        if self.beacon and self.kind == "dash":  # a 0.3.5 READY line, heap and rst= fields included
-            return (b"READY dash 0.3.5-fake heap int=132283/90112 min=100252 psram=6139704 lvgl_stack_free=9648"
+        if self.beacon and self.kind == "dash":  # a 0.4.0 READY line, heap and rst= fields included
+            return (b"READY dash 0.4.0-fake heap int=132283/90112 min=100252 psram=6139704 lvgl_stack_free=9648"
                     b" rst=POWERON\n")
         return ("READY %s %s\n" % (self.kind, "0.3.2-fake" if self.beacon else "0.3.1-fake")).encode()
 
@@ -267,6 +267,7 @@ dash.log = lambda key, msg: (say("daemon %s: %s" % (key, msg)), real_log(key, ms
 
 
 dash.GSI_PORT = 0  # each test daemon's CS2 listener on a free port, never the real one
+dash.C4AUDIO = None  # never the beep listener (CS2 audio capture) in a test
 dash.BOMB_CAL_FILE = os.path.join(tempfile.mkdtemp(prefix="bomb-cal-"), "cal.json")  # never the real calibration
 
 
@@ -321,7 +322,7 @@ def main():
     check("desk-0.3.2: fed (T first, then S lines)", wait_for(lambda: fed(desk), 9), "%.1f s" % (time.monotonic() - t))
     check("desk-0.3.2: opened once, never reset", desk.opens == 1 and desk.resets == 0 and not pulses)
     check("desk-0.3.2: its READY, rst= field and all, lands in the journal",
-          any("panel READY: READY dash 0.3.5-fake heap int=132283/90112" in e and e.endswith(" rst=POWERON")
+          any("panel READY: READY dash 0.4.0-fake heap int=132283/90112" in e and e.endswith(" rst=POWERON")
               for e in events))
     n = len(desk.lines())
     time.sleep(3)
@@ -422,6 +423,12 @@ def main():
     check("a HEAP line from the panel lands in the journal, rst= field and all",
           wait_for(lambda: any("panel HEAP int=131000/120000" in e and e.endswith("up=5min rst=BROWNOUT")
                                for e in events), 2))
+    os.write(desk4.master, b"ERR bomb\nERR bomb\nERR json\nERR bomb\n")
+    check("panel ERR lines in the journal, each kind at most every 10 s",
+          wait_for(lambda: any(e.endswith("panel ERR json") for e in events), 2)
+          and [e.split("] ", 1)[1] for e in events if "panel ERR" in e] == ["daemon: panel ERR bomb",
+                                                                              "daemon: panel ERR json"],
+          [e for e in events if "panel ERR" in e])
     front.unplug()
 
     print("\n10. SIGTERM: PWR off for a shutdown or logout, nothing for a restart/stop (systemd states faked)")

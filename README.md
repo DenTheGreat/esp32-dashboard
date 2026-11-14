@@ -172,6 +172,28 @@ cp host/gamestate_integration_esp32dash.cfg \
 (Adjust the path if CS2 lives in another Steam library.) The settings tile can turn the timer off.
 `journalctl --user -u esp32dash | grep cs2` shows whether the game connects.
 
+**Beep sync (optional, needs numpy and scipy).** A player's plant report arrives anywhere from 0.75 s before to
+0.7 s after the fuse really starts, so on its own the timer can be off by that much. The C4's beeps follow a fixed
+schedule, so while a bomb ticks the daemon runs `host/c4audio.py`, which listens to CS2's own audio stream and fits
+the beeps it hears to that schedule. From the second or third beep on, the countdown is right to about 0.02 s and the
+hints switch about 0.08 s early. It needs the bomb to be audible in game. With no beeps (you are far from the bomb, or
+CS2 is muted), the timer works as before.
+
+```sh
+sudo pacman -S python-numpy python-scipy             # Arch
+sudo apt install python3-numpy python3-scipy         # Debian, Ubuntu
+```
+
+Without them the beep sync is off, the journal says so once, and the timer works exactly as before. It also needs
+`parec` and `pactl` (pipewire-pulse or PulseAudio).
+
+The beep sync is VAC-safe for the same reason GSI is: nothing touches the game's process. The beep sound is read once
+from your CS2 install (`pak01_dir.vpk`, opened read-only) into `~/.cache/esp32dash/`. The game's audio is captured
+outside the game with `parec --monitor-stream`, which is what the game sends to PipeWire or PulseAudio. Nothing is
+played, recorded to disk or injected, and the capture runs only while a bomb is ticking. The journal shows a
+`bomb beep sync: ...` line for each sync, and an `bomb explosion heard ... vs the beep prediction` line when the
+explosion is heard.
+
 ## 8. Sleep with PC
 
 Many boards keep USB powered after shutdown, so the panel would stay lit all night. With "Sleep with PC" on (the
@@ -191,6 +213,7 @@ journalctl --user -u esp32dash -f
   connected. The heap fields are its memory; `rst=` says why it last restarted (`POWERON`, `BROWNOUT`, `PANIC`,
   ...).
 - `panel HEAP ...`: the same fields every 5 minutes.
+- `panel ERR <what> ...`: the panel rejected a line (each kind at most every 10 s, with a count of the rest).
 - Nothing at all: is the service running, is your user in the serial group (`uucp`/`dialout`), and did the panel
   boot (it repeats READY every 3 s until the daemon answers)?
 - The CH340 has no serial number, so two such boards can't be told apart by ID. The daemon tries each port and
@@ -209,3 +232,6 @@ tools/test_all.sh
 
 The renders land in `tools/sim/out/` (PNG). The sim needs gcc, zlib and the LVGL sources that `idf.py build`
 downloads into `firmware/managed_components/`; the host tests need `/usr/bin/python3` with pyserial and jeepney.
+`host/test_c4audio.py` tests the beep sync. Its replay part also needs numpy, scipy, a CS2 install and your own
+recordings of CS2's audio stream with a `rounds.json` (in `~/.local/share/esp32dash/c4rec/`, or set `C4REC=<dir>`).
+Without them that part is skipped.

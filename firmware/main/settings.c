@@ -1,9 +1,9 @@
 /**
  * The desk's stored settings, in NVS namespace "dash", one u8 key each (dash.h: setting_t):
  *   bright  backlight 5-100 % (perceptual, backlight.c), default 50
- *   bomb    the CS2 bomb overlay on/off, default on (0.3.5)
- *   home    back to the clock after 1 min without touch, default off (0.3.5)
- *   sleep   dark while the PC is off ("Sleep with PC"), default on (0.3.5)
+ *   bomb    the CS2 bomb overlay on/off, default on (0.4.0)
+ *   home    back to the clock after 1 min without touch, default off (0.4.0)
+ *   sleep   dark while the PC is off ("Sleep with PC"), default on (0.4.0)
  * Written on change, debounced as in bedside/main/settings.c: each key is written once, SAVE_DEBOUNCE_MS after its
  * last change (a slider drag is one write). The write runs on the LVGL task (ui.c's tick), whose stack is in
  * internal RAM, as a flash write needs.
