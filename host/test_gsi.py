@@ -166,6 +166,11 @@ g.post(state(bomb="planted"), t + 1)
 check("the next plant: the countdown starts 0.30 s in, measured ±0.15", g.take(t + 1) == ["B planted 300 40000 150 1"],
       g.planted_line(t + 1))
 check("calibration survives a restart", [round(o, 2) for o in dash.Gsi(port=0, cal_file=cal).offsets] == [0.30, 0.25, 0.35])
+gn = dash.Gsi.__new__(dash.Gsi)  # only planted_line's inputs
+gn.planted_at, gn.total_ms, gn.margin, gn.measured = 100.107, 40000, (lambda: 0.98), (lambda: 1)
+check("a plant calibrated 0.107 s into the future: ms 0 and the extra time in the fuse (panels reject ms < 0)",
+      gn.planted_line(100.0) == "B planted 0 40107 980 1" and gn.planted_line(100.5) == "B planted 393 40000 980 1",
+      "%s | %s" % (gn.planted_line(100.0), gn.planted_line(100.5)))
 g2 = dash.Gsi(port=0, cal_file=cal)
 g2.post(state(), 0)
 g2.post(state(bomb="planted"), 1)

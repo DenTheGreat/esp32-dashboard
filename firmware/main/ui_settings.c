@@ -19,10 +19,10 @@
 
 #define CARD_X 8
 #define CARD_W 464
-#define CARD_Y 32 /* below the mic badge (y 8..26) */
+#define CARD_Y BAR_H /* below the top bar */
 #define CARD_GAP 8
 #define BRIGHT_H 64
-#define TOGGLE_H 72
+#define TOGGLE_H 68
 #define TOGGLE_Y(i) (CARD_Y + BRIGHT_H + CARD_GAP + (i) * (TOGGLE_H + CARD_GAP))
 #define INFO_Y TOGGLE_Y(3)
 #define INFO_H (448 - INFO_Y) /* ends where the controls tile's cards ended before 0.3.5, above the page dots */

@@ -39,6 +39,8 @@ LV_FONT_DECLARE(font_icon28);
 LV_FONT_DECLARE(font_icon36);
 LV_FONT_DECLARE(font_icon56);
 LV_FONT_DECLARE(font_icon64);
+LV_FONT_DECLARE(font_icon18x); /* monitor and Bluetooth only (tools/fonts/ttf2lvgl.py), metrics as font_icon18 */
+LV_FONT_DECLARE(font_icon64x); /* the same two, metrics as font_icon64 */
 LV_FONT_DECLARE(font_noto16);
 LV_FONT_DECLARE(font_noto22);
 
@@ -60,6 +62,8 @@ LV_FONT_DECLARE(font_noto22);
 #define ICON_NEXT "\xF3\xB0\x92\xAD"       /* U+F04AD skip_next */
 #define ICON_HEADPHONES "\xF3\xB0\x8B\x8B" /* U+F02CB headphones */
 #define ICON_SPEAKER "\xF3\xB0\x93\x83"    /* U+F04C3 speaker */
+#define ICON_MONITOR "\xF3\xB0\x8D\xB9"    /* U+F0379 monitor (HDMI/DP output), font_icon18x/64x */
+#define ICON_BLUETOOTH "\xF3\xB0\x82\xAF"  /* U+F00AF bluetooth, font_icon18x/64x */
 #define ICON_MIC "\xF3\xB0\x8D\xAC"        /* U+F036C microphone */
 #define ICON_MIC_OFF "\xF3\xB0\x8D\xAD"    /* U+F036D microphone_off */
 #define ICON_NET_DOWN "\xF3\xB0\x9B\xB4"   /* U+F06F4 download_network */
@@ -85,6 +89,17 @@ LV_FONT_DECLARE(font_noto22);
 
 #define DEG "\xC2\xB0"
 
+/* The top bar (ui_bar.c): every tile's content starts below BAR_H, except the clock's. */
+#define BAR_H 40
+void bar_build(lv_obj_t *scr);
+lv_obj_t *bar_slot_add(bool sticky); /* a new status slot at the right end of the row; sticky = also on the clock */
+void bar_fade(int32_t scroll_x, int32_t clock_x);
+void bar_tick(const struct tm *tm);
+void bar_net(float rx, float tx);
+void bar_stale(bool stale);
+void bar_mic(bool muted);
+bool bar_mic_shown(void);
+
 /* ui.c helpers */
 lv_obj_t *ui_box(lv_obj_t *parent, int x, int y, int w, int h);
 lv_obj_t *ui_card(lv_obj_t *parent, int x, int y, int w, int h);
@@ -94,6 +109,7 @@ void ui_set_text(lv_obj_t *label, const char *text);
 void ui_set_color(lv_obj_t *label, lv_color_t color);
 lv_color_t ui_temp_color(float celsius);
 lv_color_t ui_load_color(int pct);
+void ui_fmt_rate(char *buf, size_t n, float v); /* bytes/s, at most 4 characters: 0B 999B 340K 1.2M 12M 1.5G */
 void ui_anim_value(void *var, int32_t from, int32_t to, lv_anim_exec_xcb_t exec);
 void ui_bar_glide(lv_obj_t *bar, int32_t target);
 lv_obj_t *ui_bar(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color);
@@ -107,10 +123,8 @@ void clock_tile_media(const media_t *m);
 bool clock_tile_art(const char *id, int w, int h, const uint8_t *rgb565);
 
 void stats_tile_build(lv_obj_t *tile);
-void stats_tile_tick(const struct tm *tm);
 void stats_tile_show(const stats_t *s);
 void stats_tile_stale(bool stale);
-void stats_tile_badge(bool shown);
 
 void settings_tile_build(lv_obj_t *tile);
 void settings_tile_info(void); /* refresh the info card (ui.c: every 2 s while the tile is active) */

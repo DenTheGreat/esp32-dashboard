@@ -2,6 +2,8 @@
  * Size: 64 px
  * Bpp: 4
  * Opts: --bpp 4 --format lvgl --no-compress --lv-include lvgl.h --font /usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf --size 64 -r 0xF0599,0xF0594,0xF0595,0xF0F31,0xF0590,0xF0591,0xF0597,0xF0596,0xF0598,0xF0593,0xF067E,0xF02CB,0xF04C3,0xF036C,0xF036D --lv-font-name font_icon64 -o font_icon64.c
+ * adv_w widened to each glyph's ink (0.3.5-rc3): Nerd Font icons are double-width in a monospace font, so
+ * their advance was half their width and the next item in a row was drawn over the icon.
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE
@@ -2699,21 +2701,21 @@ static LV_ATTRIBUTE_LARGE_CONST const uint8_t glyph_bitmap[] = {
 
 static const lv_font_fmt_txt_glyph_dsc_t glyph_dsc[] = {
     {.bitmap_index = 0, .adv_w = 0, .box_w = 0, .box_h = 0, .ofs_x = 0, .ofs_y = 0} /* id = 0 reserved */,
-    {.bitmap_index = 0, .adv_w = 614, .box_w = 48, .box_h = 52, .ofs_x = 0, .ofs_y = -3},
+    {.bitmap_index = 0, .adv_w = 768, .box_w = 48, .box_h = 52, .ofs_x = 0, .ofs_y = -3},
     {.bitmap_index = 1248, .adv_w = 614, .box_w = 38, .box_h = 52, .ofs_x = 0, .ofs_y = -3},
-    {.bitmap_index = 2236, .adv_w = 614, .box_w = 48, .box_h = 52, .ofs_x = 0, .ofs_y = -3},
+    {.bitmap_index = 2236, .adv_w = 768, .box_w = 48, .box_h = 52, .ofs_x = 0, .ofs_y = -3},
     {.bitmap_index = 3484, .adv_w = 614, .box_w = 38, .box_h = 54, .ofs_x = 0, .ofs_y = -4},
-    {.bitmap_index = 4510, .adv_w = 614, .box_w = 59, .box_h = 38, .ofs_x = 0, .ofs_y = 4},
-    {.bitmap_index = 5631, .adv_w = 614, .box_w = 59, .box_h = 49, .ofs_x = 0, .ofs_y = -1},
-    {.bitmap_index = 7077, .adv_w = 614, .box_w = 59, .box_h = 54, .ofs_x = 0, .ofs_y = -4},
-    {.bitmap_index = 8670, .adv_w = 614, .box_w = 53, .box_h = 58, .ofs_x = -1, .ofs_y = -6},
-    {.bitmap_index = 10207, .adv_w = 614, .box_w = 56, .box_h = 54, .ofs_x = 0, .ofs_y = -4},
-    {.bitmap_index = 11719, .adv_w = 614, .box_w = 59, .box_h = 54, .ofs_x = 0, .ofs_y = -4},
-    {.bitmap_index = 13312, .adv_w = 614, .box_w = 59, .box_h = 54, .ofs_x = 0, .ofs_y = -4},
-    {.bitmap_index = 14905, .adv_w = 614, .box_w = 59, .box_h = 56, .ofs_x = 0, .ofs_y = -5},
-    {.bitmap_index = 16557, .adv_w = 614, .box_w = 47, .box_h = 54, .ofs_x = 0, .ofs_y = -4},
-    {.bitmap_index = 17826, .adv_w = 614, .box_w = 59, .box_h = 54, .ofs_x = 0, .ofs_y = -4},
-    {.bitmap_index = 19419, .adv_w = 614, .box_w = 57, .box_h = 57, .ofs_x = 0, .ofs_y = -5}
+    {.bitmap_index = 4510, .adv_w = 944, .box_w = 59, .box_h = 38, .ofs_x = 0, .ofs_y = 4},
+    {.bitmap_index = 5631, .adv_w = 944, .box_w = 59, .box_h = 49, .ofs_x = 0, .ofs_y = -1},
+    {.bitmap_index = 7077, .adv_w = 944, .box_w = 59, .box_h = 54, .ofs_x = 0, .ofs_y = -4},
+    {.bitmap_index = 8670, .adv_w = 832, .box_w = 53, .box_h = 58, .ofs_x = -1, .ofs_y = -6},
+    {.bitmap_index = 10207, .adv_w = 896, .box_w = 56, .box_h = 54, .ofs_x = 0, .ofs_y = -4},
+    {.bitmap_index = 11719, .adv_w = 944, .box_w = 59, .box_h = 54, .ofs_x = 0, .ofs_y = -4},
+    {.bitmap_index = 13312, .adv_w = 944, .box_w = 59, .box_h = 54, .ofs_x = 0, .ofs_y = -4},
+    {.bitmap_index = 14905, .adv_w = 944, .box_w = 59, .box_h = 56, .ofs_x = 0, .ofs_y = -5},
+    {.bitmap_index = 16557, .adv_w = 752, .box_w = 47, .box_h = 54, .ofs_x = 0, .ofs_y = -4},
+    {.bitmap_index = 17826, .adv_w = 944, .box_w = 59, .box_h = 54, .ofs_x = 0, .ofs_y = -4},
+    {.bitmap_index = 19419, .adv_w = 912, .box_w = 57, .box_h = 57, .ofs_x = 0, .ofs_y = -5}
 };
 
 /*---------------------

@@ -17,6 +17,7 @@
 
 char sim_tx_log[4096];
 int sim_baud, sim_first_tx_baud;
+size_t sim_internal_free = 40000;
 #include "link.c"
 #include <zlib.h>
 #include <stdlib.h>
@@ -353,14 +354,14 @@ static void at_level(int pct)
     else assert(!sim_held_high && sim_duty == bl_duty_for(pct));
 }
 
-#define SLIDER_Y (32 + 32)                        /* the brightness card (settings tile): y 32, 64 high */
+#define SLIDER_Y (40 + 32)                        /* the brightness card (settings tile): y 40, 64 high */
 #define SLIDER_X(p) (81 + ((p) - 5) * 288 / 95)   /* its track: x 81..369 for 5..100 % */
 
 /* Brightness (0.3.2): the slider sets the backlight live (monotonic, no swipe), one NVS write per adjustment,
  * the stored value comes back on the next boot. */
 static void brightness_test(void)
 {
-    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0}");
+    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0,\"micname\":\"HyperX SoloCast\"}");
     tile(TILE_SETTINGS);
     assert(setting_get(SET_BRIGHT) == 50 && !sim_nvs_str("bright")); /* the first-boot default, nothing stored */
     at_level(50);
@@ -529,10 +530,10 @@ static void bomb_test(void)
 }
 
 /* ---------- the settings tile (0.3.5) ---------- */
-#define BOMB_CARD_Y 140  /* the bomb timer card: y 104..176 */
-#define HOME_CARD_Y 220  /* the back-to-clock card: y 184..256 */
-#define SLEEP_CARD_Y 300 /* the sleep-with-PC card: y 264..336 */
-#define INFO_CARD_Y 400  /* the info card: y 344..448 */
+#define BOMB_CARD_Y 146  /* the bomb timer card: y 112..180 */
+#define HOME_CARD_Y 222  /* the back-to-clock card: y 188..256 */
+#define SLEEP_CARD_Y 298 /* the sleep-with-PC card: y 264..332 */
+#define INFO_CARD_Y 390  /* the info card: y 340..444 */
 #define SWITCH_X 418     /* the middle of the switches (x 388..448) */
 enum { INFO_FW, INFO_UP, INFO_RST, INFO_RAM, INFO_LINK }; /* the info card's name/value pairs, in build order */
 
@@ -615,7 +616,7 @@ static int ms_until_clock(int max_ms)
  * overlay, back to clock (timing, touches, the overlay counting as activity), the info card. Leaves bomb on, home off. */
 static void settings_test(void)
 {
-    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0}");
+    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0,\"micname\":\"HyperX SoloCast\"}");
     tile(TILE_SETTINGS);
     assert(setting_get(SET_BOMB) == 1 && setting_get(SET_HOME) == 0 && setting_get(SET_SLEEP) == 1);
     assert(!sim_nvs_str("bomb") && !sim_nvs_str("home") && !sim_nvs_str("sleep"));
@@ -856,9 +857,13 @@ static void threads_parse_test(void)
     static const char j[] = "{\"cpu\":{\"load\":5,\"th\":[null,\"x\",150,-5,33.6,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14]}}";
     stats_t st;
     assert(parse_stats(j, strlen(j), &st));
-    assert(st.cpu_th_n == CPU_TH_MAX);
+    assert(st.cpu_th_n == 20);
     assert(st.cpu_th[0] == -1 && st.cpu_th[1] == -1 && st.cpu_th[2] == 100 && st.cpu_th[3] == -1 && st.cpu_th[4] == 34);
-    assert(st.cpu_th[5] == 0 && st.cpu_th[15] == 10);
+    assert(st.cpu_th[5] == 0 && st.cpu_th[15] == 10 && st.cpu_th[19] == 14);
+    char big[400] = "{\"cpu\":{\"th\":[0";
+    for (int i = 1; i < 40; i++) snprintf(big + strlen(big), sizeof big - strlen(big), ",%d", i);
+    strcat(big, "]}}");
+    assert(parse_stats(big, strlen(big), &st) && st.cpu_th_n == CPU_TH_MAX && CPU_TH_MAX == 32 && st.cpu_th[31] == 31);
     static const char old[] = "{\"cpu\":{\"load\":5}}";
     assert(parse_stats(old, strlen(old), &st) && st.cpu_th_n == 0);
     printf("th parse ok\n");
@@ -922,6 +927,116 @@ static float arc_gap(lv_obj_t *card, int *close_px, int *near_x, int *near_y)
     return sqrtf((float)best);
 }
 
+/* Does any label under obj show exactly this text? */
+static bool has_text(lv_obj_t *obj, const char *text)
+{
+    if (lv_obj_check_type(obj, &lv_label_class) && !strcmp(lv_label_get_text(obj), text)) return true;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++)
+        if (has_text(lv_obj_get_child(obj, (int32_t)i), text)) return true;
+    return false;
+}
+
+static void arc_gap_test(const char *when);
+
+/* The CPU card's bars for 8 to 32 threads (two halves, the bar width adapting), the arc kept clear at both ends. */
+static void threads_render_test(void)
+{
+    static const int ns[] = {8, 12, 16, 24, 32};
+    tile(TILE_STATS);
+    for (size_t k = 0; k < sizeof ns / sizeof ns[0]; k++) {
+        char line[1100], th[200] = "";
+        for (int i = 0; i < ns[k]; i++) snprintf(th + strlen(th), sizeof th - strlen(th), "%s%d", i ? "," : "", (i * 37 + 11) % 101);
+        /* the CPU object with n threads, then S_REAL from its "gpu" key */
+        snprintf(line, sizeof line, "S{\"cpu\":{\"load\":41,\"temp\":62,\"fan\":48,\"th\":[%s]},%s", th, strstr(S_REAL, "\"gpu\""));
+        feed(line); run(800);
+        char name[40];
+        snprintf(name, sizeof name, "r%02d_stats_%d_threads", ns[k], ns[k]);
+        shot(name);
+        if (ns[k] == 8 || ns[k] == 32) arc_gap_test(name);
+    }
+    feed(S_REAL); run(800);
+    printf("thread counts ok\n");
+}
+
+/* The controls tile on any PC (0.3.5-rc3): 0, 1, 2, 3 and 5 outputs (chips, icons, "+N"), no mic; a chip tap sends
+ * `CMD out <i>`. */
+static void audio_renders(void)
+{
+    tile(TILE_CONTROLS);
+    static const char *x[] = {
+        "X{\"out\":null,\"outs\":[],\"icons\":[],\"mic\":null}",
+        "X{\"out\":0,\"outs\":[\"Built-in Audio Analog Stereo\"],\"icons\":[\"speaker\"],\"mic\":0,\"micname\":\"Built-in Audio Analog Stereo\"}",
+        "X{\"out\":1,\"outs\":[\"Built-in Audio Analog Stereo\",\"WH-1000XM4\"],\"icons\":[\"speaker\",\"bluetooth\"],\"mic\":0,\"micname\":\"Built-in Audio Analog Stereo\"}",
+        "X{\"out\":2,\"outs\":[\"Built-in Audio\",\"DELL U2723QE\",\"WH-1000XM4\"],\"icons\":[\"speaker\",\"hdmi\",\"bluetooth\"],\"mic\":1,\"micname\":\"Yeti Stereo Microphone\"}",
+        "X{\"out\":3,\"outs\":[\"FiiO K5 Pro\",\"Onboard\",\"DELL U2723QE\",\"WH-1000XM4\",\"USB Speakers\"],\"icons\":[\"headphones\",\"speaker\",\"hdmi\",\"bluetooth\",\"speaker\"],\"mic\":0,\"micname\":\"HyperX SoloCast\"}",
+        "X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":null}"};
+    static const char *names[] = {"w0_controls_0_outputs", "w1_controls_1_output", "w2_controls_2_outputs",
+                                  "w3_controls_3_outputs", "w5_controls_5_outputs", "w6_controls_no_mic"};
+    lv_obj_t *t = lv_obj_get_child(tv(), TILE_CONTROLS);
+    for (int i = 0; i < 6; i++) {
+        feed(x[i]);
+        run(300);
+        shot(names[i]);
+    }
+    feed(x[0]); run(100);
+    assert(has_text(t, "No audio output") && has_text(t, "No microphone") && !has_text(t, "tap to switch"));
+    feed(x[1]); run(100);
+    assert(!has_text(t, "tap to switch"));
+    feed(x[4]); run(100);
+    assert(has_text(t, "+4") && has_text(t, "WH-1000XM4"));
+    feed(x[5]); run(100);
+    assert(has_text(t, "No microphone") && !has_text(t, "HyperX SoloCast unplugged"));
+    /* A chip tap selects that output directly; the 3-output card's chips sit on the text column's chip row. */
+    feed(x[3]); run(300);
+    sim_tx_log[0] = 0;
+    tap(184 + 8 + 20, 80 + 20 + 94 + 12); /* the first chip: Built-in Audio */
+    printf("chip tap -> %s", sim_tx_log);
+    assert(strstr(sim_tx_log, "CMD out 0\n"));
+    tap(240, 120); /* the card: the next one */
+    assert(strstr(sim_tx_log, "CMD out\n"));
+    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0,\"micname\":\"HyperX SoloCast\"}");
+    run(300);
+    printf("controls, any outputs ok\n");
+}
+
+/* The memory card as htop: low use without swap, high use with swap and zswap. */
+static void ram_renders(void)
+{
+    tile(TILE_STATS);
+    feed("S{\"cpu\":{\"load\":3,\"temp\":45,\"fan\":30,\"th\":[4,1,0,2,9,0,1,0,3,0,0,1,6,0,0,2]},\"gpu\":{\"load\":2,\"edge\":38,\"hot\":42,\"mem\":44,\"fan\":0,\"pw\":19,\"pcap\":304,\"sclk\":500,\"mclk\":96,\"vram\":0.8,\"vramt\":16},"
+         "\"ram\":{\"used\":4.1,\"total\":31.2,\"pct\":13,\"buf\":0.1,\"shr\":0.3,\"cache\":3.0,\"avail\":26.8,\"swap\":0.0,\"swapt\":0.0,\"dimm\":[36,37]},\"net\":{\"rx\":2048,\"tx\":512},"
+         "\"disk\":[{\"n\":\"n0\",\"t\":41,\"r\":0,\"w\":0},{\"n\":\"n1\",\"t\":39,\"r\":0,\"w\":0}]}");
+    run(800);
+    shot("x1_stats_ram_low");
+    feed("S{\"cpu\":{\"load\":88,\"temp\":79,\"fan\":72,\"th\":[90,88,95,91,84,99,87,93,80,85,90,77,89,92,81,86]},\"gpu\":{\"load\":97,\"edge\":67,\"hot\":89,\"mem\":84,\"fan\":71,\"pw\":318,\"pcap\":340,\"sclk\":2870,\"mclk\":1249,\"vram\":14.6,\"vramt\":16},"
+         "\"ram\":{\"used\":24.9,\"total\":31.2,\"pct\":79,\"buf\":0.2,\"shr\":1.1,\"cache\":2.6,\"cmp\":0.6,\"avail\":3.9,\"swap\":5.2,\"swapt\":8.0,\"dimm\":[52,54]},\"net\":{\"rx\":5767168,\"tx\":307200},"
+         "\"disk\":[{\"n\":\"n0\",\"t\":63,\"r\":524288000,\"w\":104857600},{\"n\":\"n1\",\"t\":48,\"r\":0,\"w\":0},{\"n\":\"sda\",\"t\":39,\"r\":0,\"w\":4096}]}");
+    run(800);
+    shot("x2_stats_ram_high_swap");
+    feed(S_REAL);
+    run(300);
+    printf("RAM renders ok\n");
+}
+
+/* The mic's name comes from the host (`micname`): another mic, it unplugged, and an old host that sends none. */
+static void mic_label_test(void)
+{
+    lv_obj_t *t = lv_obj_get_child(tv(), TILE_CONTROLS);
+    tile(TILE_CONTROLS);
+    feed("X{\"out\":0,\"outs\":[\"Built-in Audio\",\"WH-1000XM4\"],\"icons\":[\"speaker\",\"headphones\"],\"mic\":0,\"micname\":\"Yeti Stereo Microphone\"}");
+    run(300); shot("g8_controls_mic_label_yeti");
+    assert(has_text(t, "Yeti Stereo Microphone") && !has_text(t, "HyperX SoloCast"));
+    feed("X{\"out\":0,\"outs\":[\"Built-in Audio\",\"WH-1000XM4\"],\"icons\":[\"speaker\",\"headphones\"],\"mic\":null,\"micname\":\"Yeti Stereo Microphone\"}");
+    run(300); shot("g9_controls_mic_unplugged_label");
+    assert(has_text(t, "Yeti Stereo Microphone unplugged"));
+    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0}");
+    run(300); shot("g10_controls_no_micname");
+    assert(has_text(t, "Microphone"));
+    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0,\"micname\":\"HyperX SoloCast\"}");
+    run(300);
+    printf("mic label ok\n");
+}
+
 static void arc_gap_test(const char *when)
 {
     lv_obj_t *t = lv_tileview_get_tile_active(tv());
@@ -940,6 +1055,8 @@ static void arc_gap_test(const char *when)
         assert(close == 0);
     }
 }
+
+#include "sweep.c"
 
 int main(void)
 {
@@ -1017,10 +1134,10 @@ int main(void)
     feed(S_REAL); tile(TILE_STATS); run(800); shot("c_stats_real");
 
     /* X: FiiO + mic live. */
-    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0}");
+    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0,\"micname\":\"HyperX SoloCast\"}");
     tile(TILE_CONTROLS); shot("g_controls_fiio_live");
     tx = 240; ty = 140; tdown = true; run(100); shot("g1_controls_out_pressed"); tdown = false; run(50);
-    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0}"); run(300);
+    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0,\"micname\":\"HyperX SoloCast\"}"); run(300);
     /* Tap the output card: CMD out + optimistic flip to Onboard. */
     tap(240, 140); printf("tap out -> %s", sim_tx_log); assert(strstr(sim_tx_log, "CMD out"));
     run(300); shot("g2_controls_after_out_tap");
@@ -1029,7 +1146,7 @@ int main(void)
     run(300); shot("g3_controls_after_mic_tap");
 
     /* X: Onboard + mic muted (the host's confirmation). */
-    feed("X{\"out\":1,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":1}");
+    feed("X{\"out\":1,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":1,\"micname\":\"HyperX SoloCast\"}");
     run(300); shot("g4_controls_onboard_muted");
     tile(TILE_CLOCK); shot("b2_clock_media_badge");
     ui_show_media(&(media_t){0}); run(800); shot("b3_clock_nomedia_badge");
@@ -1038,14 +1155,18 @@ int main(void)
     feed(S_HOT); run(800); shot("d_stats_hot_badge");
     arc_gap_test("hot sample");
     feed(S_OLD); run(800); shot("d2_stats_old_host");
+    threads_render_test();
 
     /* Edge cases of X. */
-    feed("X{\"out\":null,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":null}");
+    feed("X{\"out\":null,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":null,\"micname\":\"HyperX SoloCast\"}");
     tile(TILE_CONTROLS); shot("g5_controls_other_nomic");
-    feed("X{\"out\":2,\"outs\":[\"FiiO K5 Pro\",\"Onboard\",\"HDMI / DisplayPort 2 Output\",\"USB Speakers\",\"Fifth\"],\"icons\":[\"headphones\",\"speaker\",7],\"mic\":0}");
+    feed("X{\"out\":2,\"outs\":[\"FiiO K5 Pro\",\"Onboard\",\"HDMI / DisplayPort 2 Output\",\"USB Speakers\",\"Fifth\"],\"icons\":[\"headphones\",\"speaker\",7],\"mic\":0,\"micname\":\"HyperX SoloCast\"}");
     run(300); shot("g6_controls_many_outputs");
     feed("X{}"); run(300); shot("g7_controls_empty_x");
-    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0}");
+    mic_label_test();
+    audio_renders();
+    ram_renders();
+    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0,\"micname\":\"HyperX SoloCast\"}");
     run(300);
 
     /* Weather. */
@@ -1115,6 +1236,12 @@ int main(void)
     while ((base + now_ms / 1000) % 60 != 57) run(5);
     printf("clock redraws over 4 s across a minute change (media hidden):\n");
     log_flush = true; run(4000); log_flush = false;
+    lv_display_set_render_mode(d, LV_DISPLAY_RENDER_MODE_FULL);
+    int bad = layout_sweep();
+    if (bad) {
+        printf("layout sweep: %d failures\n", bad);
+        return 1;
+    }
     printf("done\n");
     return 0;
 }

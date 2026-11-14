@@ -216,7 +216,8 @@ static void build_card(lv_obj_t *tile)
     artist = ui_label(card, &font_noto16, C_ARTIST, "");
     lv_label_set_long_mode(artist, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_pos(artist, 120, 38);
-    lv_obj_set_width(artist, 332);
+    /* One line, "...": without a fixed height a long artist wrapped onto the buttons (layout sweep, 0.3.5-rc3). */
+    lv_obj_set_size(artist, 332, lv_font_get_line_height(&font_noto16));
 
     player = ui_label(card, &lv_font_montserrat_12, C_LABEL, "");
     lv_obj_set_pos(player, 120, 70);

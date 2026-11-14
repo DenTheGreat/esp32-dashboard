@@ -1,6 +1,6 @@
 # Hardware map
 
-Extracted from the stock firmware dump (`backup/flash_full_16MB.bin`) by disassembling the board init function at `0x4201ca88` and decoding its const structs. Matches the Guition ESP32-4848S040 (4", 480x480, 86-box panel).
+Extracted from a dump of the stock firmware (the full 16 MB flash, not in this repo) by disassembling the board init function at `0x4201ca88` and decoding its const structs. Matches the Guition ESP32-4848S040 (4", 480x480, 86-box panel).
 
 ## SoC
 
@@ -9,7 +9,7 @@ Extracted from the stock firmware dump (`backup/flash_full_16MB.bin`) by disasse
 | Chip | ESP32-S3 QFN56 rev v0.2, dual core 240 MHz |
 | PSRAM | 8 MB embedded, octal (AP 3.3 V) |
 | Flash | 16 MB quad (Boya, ID 0x684018), stock image built as DIO 80 MHz |
-| USB | CH340 USB-UART on UART0 (`/dev/cu.usbserial-10`), max reliable 230400 baud for reads |
+| USB | CH340 USB-UART on UART0 (`/dev/ttyUSB0` on Linux), max reliable 230400 baud for reads |
 | Security | No secure boot, no flash encryption, download mode enabled |
 
 ## Display: ST7701S, 480x480, RGB565 parallel
@@ -87,7 +87,7 @@ The `0xCD` data byte lives in `.bss` in the stock image (zero-valued compound li
 
 ## Backlight
 
-GPIO 38, LEDC PWM, 10-bit duty. The stock firmware used 5 kHz, which makes the boost driver U5 (L1 + MLCCs) whine audibly, so our firmware uses 25 kHz, above hearing (`backlight.c` in `bedside/main/` and, since 0.3.2, `firmware/main/`). Tested on the bedside unit on 13.11.2026 by ear and eye: no whine, and the low end is fine down to 5 %.
+GPIO 38, LEDC PWM, 10-bit duty. The stock firmware used 5 kHz, which makes the boost driver U5 (L1 + MLCCs) whine audibly, so our firmware uses 25 kHz, above hearing (`firmware/main/backlight.c`, since 0.3.2). Tested on a second unit on 13.11.2026 by ear and eye: no whine, and the low end is fine down to 5 %.
 
 ## Stock flash layout
 
@@ -103,7 +103,7 @@ Upper 8 MB unpartitioned.
 ## Restore stock firmware
 
 ```sh
-esptool -p /dev/cu.usbserial-10 -b 230400 write-flash 0 backup/flash_full_16MB.bin
+esptool.py -p /dev/ttyUSB0 -b 230400 write_flash 0 <your-full-flash-dump>.bin
 ```
 
 ## Vendor schematic (authoritative)

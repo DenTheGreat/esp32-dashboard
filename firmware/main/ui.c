@@ -21,7 +21,7 @@
 enum { TILE_SETTINGS, TILE_CONTROLS, TILE_CLOCK, TILE_STATS, TILE_WEATHER, TILES };
 #define TILE_BOOT TILE_CLOCK
 
-static lv_obj_t *tv, *tiles[TILES], *dots[TILES], *mic_badge;
+static lv_obj_t *tv, *tiles[TILES], *dots[TILES];
 static int64_t last_stats_us, last_info_us;
 static bool dark;
 static int64_t light_at; /* after a wake: when the stored brightness starts to fade in, 0 = not pending */
@@ -157,6 +157,12 @@ static void tile_changed(lv_event_t *e)
     dots_update(lv_tileview_get_tile_active(lv_event_get_target_obj(e)));
 }
 
+/* The top bar fades with the swipe toward or away from the clock tile. */
+static void scrolled(lv_event_t *e)
+{
+    bar_fade(lv_obj_get_scroll_x(tv), TILE_CLOCK * 480);
+}
+
 static void tick(lv_timer_t *timer)
 {
     if (light_at != 0 && esp_timer_get_time() >= light_at) {
@@ -173,13 +179,14 @@ static void tick(lv_timer_t *timer)
         struct tm tm;
         gmtime_r(&now, &tm); /* the PC sends local time already, so treat it as UTC */
         clock_tile_tick(&tm);
-        stats_tile_tick(&tm);
+        bar_tick(&tm);
     }
     int64_t now_us = esp_timer_get_time();
     bool want_stale = !have_stats || now_us - last_stats_us > STALE_US;
     if (want_stale != stale) {
         stale = want_stale;
         stats_tile_stale(stale);
+        bar_stale(stale);
     }
     lv_obj_t *active = lv_tileview_get_tile_active(tv);
     if (active == tiles[TILE_SETTINGS] && now_us - last_info_us >= INFO_EVERY_US) {
@@ -212,12 +219,9 @@ void ui_create(void)
         lv_obj_set_scrollbar_mode(tiles[i], LV_SCROLLBAR_MODE_OFF);
     }
 
-    /* Mic-muted badge, above every tile (a screen child after the tileview): top-right, level with the
-     * stats header (which makes room for it) and inside the empty top-right corner cell of the clock's
-     * last digit. Created before the tiles, which already call ui_mic_badge() while being built. */
-    mic_badge = ui_label(scr, &font_icon18, T_HOT, ICON_MIC_OFF);
-    lv_obj_set_pos(mic_badge, 456, 8);
-    lv_obj_set_hidden(mic_badge, true);
+    /* The top bar, above every tile (a screen child after the tileview); built before the tiles, which already set
+     * its mic badge while being built. */
+    bar_build(scr);
 
     settings_tile_build(tiles[TILE_SETTINGS]);
     controls_tile_build(tiles[TILE_CONTROLS]);
@@ -235,10 +239,13 @@ void ui_create(void)
         lv_obj_set_style_bg_opa(dots[i], LV_OPA_COVER, 0);
     }
     dots_update(tiles[TILE_BOOT]);
-    bomb_build(scr); /* last: the overlay covers the tiles, the dots and the mic badge */
+    bomb_build(scr); /* last: the overlay covers the tiles, the dots and the top bar */
     lv_obj_add_event_cb(tv, tile_changed, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(tv, scrolled, LV_EVENT_SCROLL, NULL);
+    bar_fade(lv_obj_get_scroll_x(tv), TILE_CLOCK * 480); /* off at boot on the clock */
 
     stats_tile_stale(true);
+    bar_stale(true);
     tick(NULL);
     lv_timer_create(tick, 50, NULL);
 }
@@ -277,11 +284,13 @@ void ui_set_synced(void)
 void ui_show_stats(const stats_t *s)
 {
     stats_tile_show(s);
+    bar_net(s->net_rx, s->net_tx);
     last_stats_us = esp_timer_get_time();
     have_stats = true;
     if (stale) {
         stale = false;
         stats_tile_stale(false);
+        bar_stale(false);
     }
 }
 
@@ -297,9 +306,7 @@ bool ui_show_art(const char *id, int w, int h, const uint8_t *rgb565)
 
 void ui_mic_badge(bool muted)
 {
-    if (lv_obj_is_hidden(mic_badge) != muted) return;
-    lv_obj_set_hidden(mic_badge, !muted);
-    stats_tile_badge(muted);
+    bar_mic(muted);
 }
 
 void ui_show_audio(const audio_t *a)

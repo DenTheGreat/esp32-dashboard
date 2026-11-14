@@ -14,13 +14,16 @@
 
 #define RAIN_SHOWN 30 /* rain probability % at which the umbrella appears */
 
+/* Below the top bar since 0.3.5-rc3: the content box starts at CONTENT_Y; the daily rows went from 38 to 32 px. */
+#define CONTENT_Y 32
 #define DETAILS_Y 92
 #define HOURLY_Y 128
 #define HOURLY_H 112
 #define DAILY_Y 248
-#define DAILY_H 208
+#define DAILY_H (456 - CONTENT_Y - DAILY_Y)
 #define DAY_ROW_Y 9
-#define DAY_ROW_H 38
+#define DAY_ROW_H 32
+#define DAY_DY (-3) /* the row contents, re-centred in the shorter rows */
 #define RANGE_X 226
 #define RANGE_W 170
 
@@ -96,7 +99,7 @@ static lv_obj_t *detail(lv_obj_t *parent, const char *icon)
 /* An umbrella and a percentage, hidden until the probability reaches RAIN_SHOWN. */
 static lv_obj_t *rain_row(lv_obj_t *parent, lv_obj_t **val)
 {
-    lv_obj_t *row = ui_row(parent, 2);
+    lv_obj_t *row = ui_row(parent, 4); /* 2 px let the umbrella's ink touch the digits (layout sweep) */
     ui_label(row, &font_icon18, C_LABEL, ICON_UMBRELLA);
     *val = ui_label(row, &lv_font_montserrat_12, C_SOFT, "");
     lv_obj_set_hidden(row, true);
@@ -181,25 +184,25 @@ static void daily_build(lv_obj_t *parent)
         days[i].name = ui_label(row, &lv_font_montserrat_16, C_SOFT, "");
         lv_label_set_long_mode(days[i].name, LV_LABEL_LONG_MODE_CLIP);
         lv_obj_set_size(days[i].name, 56, lv_font_get_line_height(&lv_font_montserrat_16));
-        lv_obj_set_pos(days[i].name, 18, 10);
+        lv_obj_set_pos(days[i].name, 18, 10 + DAY_DY);
         days[i].icon = ui_label(row, &font_icon28, C_SOFT, "");
-        lv_obj_set_pos(days[i].icon, 80, 6);
+        lv_obj_set_pos(days[i].icon, 80, 6 + DAY_DY);
         days[i].rain = rain_row(row, &days[i].rain_val);
-        lv_obj_set_pos(days[i].rain, 116, 11);
+        lv_obj_set_pos(days[i].rain, 116, 11 + DAY_DY);
 
         days[i].lo = ui_label(row, &lv_font_montserrat_16, C_LABEL, "");
         lv_obj_set_width(days[i].lo, 48);
         lv_obj_set_style_text_align(days[i].lo, LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_set_pos(days[i].lo, RANGE_X - 58, 10);
+        lv_obj_set_pos(days[i].lo, RANGE_X - 58, 10 + DAY_DY);
 
-        days[i].bar = ui_bar(row, RANGE_X, 16, RANGE_W, 6, C_ACCENT2);
+        days[i].bar = ui_bar(row, RANGE_X, 16 + DAY_DY, RANGE_W, 6, C_ACCENT2);
         lv_bar_set_mode(days[i].bar, LV_BAR_MODE_RANGE);
 
         days[i].hi = ui_label(row, &lv_font_montserrat_16, C_WHITE, "");
-        lv_obj_set_pos(days[i].hi, RANGE_X + RANGE_W + 12, 10);
+        lv_obj_set_pos(days[i].hi, RANGE_X + RANGE_W + 12, 10 + DAY_DY);
     }
     /* Today's current temperature on its range bar. */
-    now_dot = ui_box(days[0].row, RANGE_X, 13, 12, 12);
+    now_dot = ui_box(days[0].row, RANGE_X, 13 + DAY_DY, 12, 12);
     lv_obj_set_style_radius(now_dot, 6, 0);
     lv_obj_set_style_bg_opa(now_dot, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(now_dot, lv_color_hex(C_WHITE), 0);
@@ -210,14 +213,14 @@ static void daily_build(lv_obj_t *parent)
 
 void weather_tile_build(lv_obj_t *tile)
 {
-    placeholder = ui_box(tile, 0, 0, 480, 456);
+    placeholder = ui_box(tile, 0, BAR_H, 480, 456 - BAR_H);
     lv_obj_set_flex_flow(placeholder, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(placeholder, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(placeholder, 12, 0);
     ui_label(placeholder, &font_icon64, C_DIM, ICON_WX_PARTLY);
     ui_label(placeholder, &lv_font_montserrat_16, C_LABEL, "waiting for weather");
 
-    content = ui_box(tile, 0, 0, 480, 456);
+    content = ui_box(tile, 0, CONTENT_Y, 480, 456 - CONTENT_Y);
     hero_build(content);
     hourly_build(content);
     daily_build(content);

@@ -5,7 +5,7 @@
 
 #define DISK_MAX 8   /* rows shown on tile 2; `disk_total` counts the rest for "+N" */
 #define DIMM_MAX 4
-#define CPU_TH_MAX 16 /* logical CPUs shown as bars (the PC's 7800X3D has 16) */
+#define CPU_TH_MAX 32 /* logical CPUs shown as bars (the owner's 7800X3D has 16) */
 
 /* One `S` snapshot. Any value the PC sent as null, or did not send, is NAN. */
 typedef struct {
@@ -17,7 +17,9 @@ typedef struct {
     float gpu_sclk, gpu_mclk; /* MHz */
     float gpu_vram, gpu_vramt; /* GiB */
     float net_rx, net_tx;     /* bytes/s */
-    float ram_used, ram_total, ram_pct;
+    float ram_used, ram_total, ram_pct;        /* GiB, %: htop's "used" (0.3.5-rc3) */
+    float ram_buf, ram_shared, ram_cache, ram_cmp; /* GiB: htop's buffers, shared, cache, compressed (zswap) */
+    float swap_used, swap_total;               /* GiB; swap_total 0 or NAN = no swap */
     float dimm[DIMM_MAX];
     int dimm_n;
     struct {
@@ -41,15 +43,17 @@ typedef struct {
 } media_t;
 
 /* One `X` snapshot (audio controls). */
-#define OUT_MAX 4
+#define OUT_MAX 8 /* the host sends at most this many outputs, labels at most 31 bytes */
+typedef enum { OUT_HEADPHONES, OUT_SPEAKER, OUT_HDMI, OUT_BLUETOOTH } out_icon_t;
 typedef struct {
     int out;   /* index into outs[], -1 = none of them (null) */
     int outs_n;
     struct {
         char name[32];
-        bool speaker; /* icon "speaker"; anything else shows headphones */
+        out_icon_t icon; /* "headphones" (also anything unknown), "speaker", "hdmi", "bluetooth" */
     } outs[OUT_MAX];
-    int mic; /* 1 = muted, 0 = live, -1 = SoloCast not found (null) */
+    int mic; /* 1 = muted, 0 = live, -1 = no mic found (null) */
+    char mic_name[32]; /* the host's label for it ("micname"), "" = none sent */
 } audio_t;
 
 /* One `W` snapshot (weather). Unknown numbers are NAN, unknown codes -1, unknown text "". */

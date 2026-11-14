@@ -1,0 +1,63 @@
+#!/bin/bash
+# Every off-device test, before every flash:
+#   the sim: the real firmware UI rendered on the host, its asserts, the renders (tools/sim/out/*.png) and the layout
+#            sweep over every screen; again without the cover cache and with a stored brightness;
+#   the host: test_gsi.py (CS2), test_sensors.py (detection, audio, setup), test_esp32dash.py (ports, ~2.5 min).
+# No hardware is touched: the host tests abort if they ever reach a real serial port, the live daemon's port or D-Bus.
+# Exit status: 0 only if everything passed. Ends with one line per screen and per suite.
+set -u
+cd "$(dirname "$0")/.."
+ROOT=$PWD
+LOGS=$(mktemp -d "${TMPDIR:-/tmp}/esp32dash-tests.XXXXXX")
+PY=/usr/bin/python3
+failed=()
+summary=()
+
+step() { # name, log file, command...
+    local name=$1 log=$2
+    shift 2
+    printf '%-26s' "$name"
+    local t0=$SECONDS
+    if "$@" >"$log" 2>&1; then
+        echo "ok ($((SECONDS - t0)) s)"
+    else
+        echo "FAILED ($((SECONDS - t0)) s), log: $log"
+        tail -15 "$log" | sed 's/^/    /'
+        failed+=("$name")
+    fi
+}
+
+checks() { # a host suite's "  ok"/"  FAIL" lines
+    echo "$(grep -c '^  ok ' "$1") checks, $(grep -c '^  FAIL' "$1") failed"
+}
+
+cd "$ROOT/tools/sim"
+step "build sim" "$LOGS/build.log" make -j"$(nproc)" sim2
+rm -f out/*.rgb565 out/*.png
+step "sim + layout sweep" "$LOGS/sim.log" stdbuf -oL ./sim2
+mkdir -p "$LOGS/nocache/out" && cp art.rgb565 "$LOGS/nocache/"
+step "sim, no cover cache" "$LOGS/sim_nocache.log" bash -c "cd '$LOGS/nocache' && SIM_NO_CACHE=1 '$ROOT/tools/sim/sim2'"
+step "sim, stored brightness" "$LOGS/sim_bright.log" env SIM_BRIGHT=30 ./sim2
+step "renders to PNG" "$LOGS/png.log" python3 topng.py out
+cd "$ROOT"
+step "host: test_gsi.py" "$LOGS/gsi.log" $PY host/test_gsi.py
+step "host: test_sensors.py" "$LOGS/sensors.log" $PY host/test_sensors.py
+step "host: test_esp32dash.py" "$LOGS/esp32dash.log" $PY host/test_esp32dash.py
+
+echo
+echo "screens (layout sweep):"
+if grep -q " frames, " "$LOGS/sim.log"; then
+    grep " frames, " "$LOGS/sim.log" | grep -v "^swipe " | sed 's/^ */  /'
+else
+    echo "  (no sweep summary: the sim stopped early)"
+fi
+echo "sim asserts:   $(grep -cE ' ok$' "$LOGS/sim.log") test groups passed, $(ls tools/sim/out/*.png 2>/dev/null | wc -l) renders in tools/sim/out/"
+echo "test_gsi:      $(checks "$LOGS/gsi.log")"
+echo "test_sensors:  $(checks "$LOGS/sensors.log")"
+echo "test_esp32dash: $(checks "$LOGS/esp32dash.log")"
+echo "logs: $LOGS"
+if [ ${#failed[@]} -gt 0 ]; then
+    echo "FAILED: ${failed[*]}"
+    exit 1
+fi
+echo "ALL PASSED"

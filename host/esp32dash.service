@@ -6,8 +6,9 @@ Description=ESP32 dashboard panel feeder (PC stats and time over USB serial)
 
 [Service]
 # Not pinned to a port: it tries every /dev/serial/by-path/*-port0 CH340 and feeds only a board that says
-# READY dash. The bedside clock (READY room) gets opened once per plug-in, never written to, and left alone
-# until it is unplugged. --no-reset: a silent board is never reset (the desk, 0.3.2+, repeats READY on its own).
+# READY dash. Any other board gets opened once per plug-in, never written to, and left alone until it is
+# unplugged. --no-reset: a silent board is never reset (the panel, 0.3.2+, repeats READY on its own).
+# The path assumes the repo at ~/projects/esp32-dashboard: change it if yours is elsewhere.
 ExecStart=/usr/bin/python3 %h/projects/esp32-dashboard/host/esp32dash.py --no-reset
 Restart=always
 RestartSec=3

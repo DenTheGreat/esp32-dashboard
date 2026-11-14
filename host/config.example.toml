@@ -1,0 +1,34 @@
+# esp32dash config: ~/.config/esp32dash/config.toml. `esp32dash.py --setup` writes it for you, or copy this file
+# and uncomment what you need. Every key is optional: what is missing is auto-detected (README.md, "Sensors").
+
+# CPU temperature sensor, if the automatic pick (k10temp/zenpower Tctl, coretemp Package id 0, then a CPU thermal
+# zone) is not the one you want: a hwmon chip and a sensor label (or "tempN"), or a thermal zone type.
+# cpu_temp = { chip = "k10temp", sensor = "Tctl" }
+# cpu_temp = { zone = "x86_pkg_temp" }
+
+# The CPU fan: which hwmon chip and PWM channel drive the CPU cooler. Board-specific, never guessed: without this
+# the fan reads "--". `--setup` has a watch step to find it. The panel shows pwm * 100 / 255.
+# cpu_fan = { chip = "nct6799", pwm = "pwm2" }
+
+# [gpu]
+# Default: an amdgpu with a fan (discrete), else NVIDIA (NVML), else the amdgpu with the most VRAM, else Intel.
+# pci = "0000:03:00.0"     # this card (lspci -D), or:
+# hwmon = "amdgpu"         # amdgpu / i915 / xe / nvidia / none
+
+# [audio]
+# Default: every hardware output present (alsa_output.*, Bluetooth) in turn, named by its description, and the
+# first hardware input as the mic. `match` is a substring of the sink/source name (`pactl list short sinks`);
+# only the outputs present are shown, in this order. icon: headphones / speaker / hdmi / bluetooth.
+# outputs = [
+#   { match = "usb-FiiO", label = "Headphones", icon = "headphones" },
+#   { match = "analog-stereo", label = "Speakers", icon = "speaker" },
+# ]
+# mic = { match = "alsa_input.usb", label = "USB mic" }
+# mic = false              # no microphone on the controls tile
+
+# [weather]
+# open-meteo, no key; `--setup` finds a city. Without this section the weather tile stays empty.
+# name = "Lyon"
+# lat = 45.74846
+# lon = 4.84671
+# tz = "Europe/Paris"

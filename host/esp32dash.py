@@ -29,9 +29,8 @@ import urllib.parse
 import urllib.request
 import zlib
 
-# Which board is on which port is learned, not configured: the owner moves one USB cable between the desk
-# panel and the bedside clock, and both have CH340s with no serial number. Every USB serial port is a
-# candidate; only a board that says `READY dash` is fed.
+# Which board is on which port is learned, not configured: CH340s have no serial number, and a cable may move
+# between boards. Every USB serial port is a candidate; only a board that says `READY dash` is fed.
 SCAN_GLOB = "/dev/serial/by-path/*-port0"
 CH340 = "1a86:7523"  # both panels; not the CH343 (55d3) of a bare ESP32-S3 dev board
 SCAN_EVERY = 2.0      # seconds between scans while no panel is being fed
@@ -47,6 +46,8 @@ MAX_S = 1023          # bytes allowed after the leading 'S'
 DISK_RE = re.compile(r"^(nvme\d+n\d+|sd[a-z])$")
 
 _last_log = {}
+CONFIG_PATH = os.path.expanduser("~/.config/esp32dash/config.toml")
+CONFIG = {}  # main() loads it; every key is optional (host/config.example.toml)
 
 
 def log(key, msg):
@@ -54,6 +55,22 @@ def log(key, msg):
     if _last_log.get(key) != msg:
         _last_log[key] = msg
         print(msg, file=sys.stderr, flush=True)
+
+
+def load_config(path):
+    """The optional TOML config as a dict ({} when there is none, or it is broken: then everything is auto)."""
+    import tomllib
+    try:
+        with open(path, "rb") as f:
+            cfg = tomllib.load(f)
+    except FileNotFoundError:
+        log("config", "no %s: everything auto-detected" % path)
+        return {}
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        log("config", "%s ignored: %s" % (path, e))
+        return {}
+    log("config", "config: %s (%s)" % (path, ", ".join(sorted(cfg)) or "empty"))
+    return cfg
 
 
 def rd(path):
@@ -72,10 +89,91 @@ def rd_int(path):
         return None
 
 
+# Sensors are found, not configured: hwmon chips by name and label, never by index. Only the CPU fan needs config
+# (which header it is depends on the board). See README.md "Other PCs".
+CPU_TEMP_HWMON = (("k10temp", ("Tctl", "Tdie")), ("zenpower", ("Tctl", "Tdie")), ("coretemp", ("Package id 0",)))
+CPU_TEMP_ZONES = ("x86_pkg_temp", "cpu-thermal", "cpu_thermal", "acpitz")  # thermal_zone types, in this order
+DIMM_HWMON = ("spd5118", "jc42")  # DDR5, DDR4
+RESOLVE_EVERY = 30.0              # s: a sensor that is not there is looked for again this often
+
+
+def parse_cpulist(text):
+    """"0,8" / "0-1" / "0-3,8-11" -> [ints]; [] for None or junk."""
+    out = []
+    for part in (text or "").split(","):
+        a, _, b = part.strip().partition("-")
+        try:
+            out += list(range(int(a), int(b or a) + 1))
+        except ValueError:
+            return []
+    return out
+
+
+def nvml_open():
+    """libnvidia-ml (NVIDIA's driver library) through ctypes, or None. Tests replace this."""
+    import ctypes
+    try:
+        return ctypes.CDLL("libnvidia-ml.so.1")
+    except OSError:
+        return None
+
+
+class Nvml:
+    """An NVIDIA GPU through NVML (ctypes; no subprocess). Every reading that fails is None."""
+
+    def __init__(self, lib, pci=None):
+        import ctypes
+        self.c, self.lib = ctypes, lib
+        if lib.nvmlInit_v2() != 0:
+            raise OSError("nvmlInit failed")
+        self.dev = ctypes.c_void_p()
+        if pci:
+            ok = lib.nvmlDeviceGetHandleByPciBusId_v2(pci.encode(), ctypes.byref(self.dev)) == 0
+        else:
+            n = ctypes.c_uint()
+            ok = (lib.nvmlDeviceGetCount_v2(ctypes.byref(n)) == 0 and n.value > 0
+                  and lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(self.dev)) == 0)
+        if not ok:
+            raise OSError("no NVIDIA GPU")
+
+    def _uint(self, fn, *args):
+        v = self.c.c_uint()
+        return v.value if getattr(self.lib, fn)(self.dev, *args, self.c.byref(v)) == 0 else None
+
+    def read(self):
+        c = self.c
+
+        class Util(c.Structure):
+            _fields_ = [("gpu", c.c_uint), ("memory", c.c_uint)]
+
+        class Mem(c.Structure):
+            _fields_ = [("total", c.c_ulonglong), ("free", c.c_ulonglong), ("used", c.c_ulonglong)]
+        u, m = Util(), Mem()
+        load = u.gpu if self.lib.nvmlDeviceGetUtilizationRates(self.dev, c.byref(u)) == 0 else None
+        mem = self.lib.nvmlDeviceGetMemoryInfo(self.dev, c.byref(m)) == 0
+        pw, cap = self._uint("nvmlDeviceGetPowerUsage"), self._uint("nvmlDeviceGetEnforcedPowerLimit")  # mW
+        return {"load": load, "edge": self._uint("nvmlDeviceGetTemperature", 0), "hot": None, "mem": None,
+                "fan": self._uint("nvmlDeviceGetFanSpeed"),
+                "pw": None if pw is None else pw // 1000, "pcap": None if cap is None else cap // 1000,
+                "sclk": self._uint("nvmlDeviceGetClockInfo", 0), "mclk": self._uint("nvmlDeviceGetClockInfo", 2),
+                "vram": round(m.used / 1073741824, 1) if mem else None,
+                "vramt": round(m.total / 1073741824) if mem else None}
+
+
+NO_GPU = {"load": None, "edge": None, "hot": None, "mem": None, "fan": None, "pw": None, "pcap": None,
+          "sclk": None, "mclk": None, "vram": None, "vramt": None}
+
+
 class Sensors:
-    def __init__(self):
-        self.paths = {}      # cached hwmon dirs by key
+    def __init__(self, sys_root="/sys", proc_root="/proc", config=None):
+        self.sys, self.proc = sys_root, proc_root
+        self.cfg = CONFIG if config is None else config
+        self.paths = {}      # key -> (resolved file or None, monotonic time it was resolved)
         self.cpu_prev = None
+        self.th_order = None # logical CPU ids in the order `th` is sent
+        self.gpu_src = None  # ("amd" | "intel", hwmon dir) or ("nvml", Nvml); resolved lazily
+        self.gpu_at = None
+        self.energy_prev = None  # (time, µJ) for an Intel GPU's average power
         self.disk_prev = {}  # dev -> (r_sectors, w_sectors)
         self.disk_t = {}     # dev -> cached temp path
         self.disk_usb = {}   # dev -> True if attached over USB (external drive)
@@ -86,34 +184,67 @@ class Sensors:
         self.net_prev = None  # (time, iface, rx, tx)
         self.dimm = None
 
+    def hwmons(self, name):
+        return [h for h in sorted(glob.glob(self.sys + "/class/hwmon/hwmon*")) if rd(h + "/name") == name]
+
     @staticmethod
-    def hwmons(name, need=None):
-        out = []
-        for h in sorted(glob.glob("/sys/class/hwmon/hwmon*")):
-            if rd(h + "/name") == name and (need is None or os.path.exists(h + "/" + need)):
-                out.append(h)
-        return out
+    def labelled(h, kind, labels):
+        """h/<kind>N_input whose <kind>N_label is the first of `labels` present, else None."""
+        found = {rd(f): f[:-6] + "_input" for f in glob.glob(h + "/%s*_label" % kind)}
+        return next((found[x] for x in labels if x in found), None)
 
-    def hw(self, key, name, need=None):
-        """Cached hwmon dir by name; caller clears self.paths[key] on a failed read."""
-        p = self.paths.get(key)
-        if p is None:
-            found = self.hwmons(name, need)
-            p = self.paths[key] = found[0] if found else None
-        return p
-
-    def hw_read(self, key, name, file, need=None):
-        h = self.hw(key, name, need)
-        if h is None:
-            return None
-        v = rd_int(h + "/" + file)
-        if v is None:
-            self.paths[key] = None  # re-resolve next time
+    def read(self, key, resolve):
+        """An int from the file resolve() finds, cached; a failed read re-resolves (now, or every RESOLVE_EVERY s
+        while there is nothing to find)."""
+        path, at = self.paths.get(key, (None, None))
+        if path is None and (at is None or time.monotonic() - at >= RESOLVE_EVERY):
+            path = resolve()
+            self.paths[key] = (path, time.monotonic())
+        v = rd_int(path) if path else None
+        if path and v is None:
+            self.paths[key] = (None, None)
         return v
 
+    def _cpu_temp(self):
+        c = self.cfg.get("cpu_temp")
+        if isinstance(c, dict):  # chosen in --setup: {chip, sensor (a label or "tempN")} or {zone}
+            if c.get("zone"):
+                return next((z + "/temp" for z in sorted(glob.glob(self.sys + "/class/thermal/thermal_zone*"))
+                             if rd(z + "/type") == c["zone"]), None)
+            for h in self.hwmons(str(c.get("chip"))):
+                p = self.labelled(h, "temp", (str(c.get("sensor")),)) or h + "/%s_input" % c.get("sensor")
+                if os.path.exists(p):
+                    return p
+            return None
+        for name, labels in CPU_TEMP_HWMON:
+            for h in self.hwmons(name):
+                p = self.labelled(h, "temp", labels) or h + "/temp1_input"
+                if os.path.exists(p):
+                    return p
+        zones = {rd(z + "/type"): z + "/temp" for z in sorted(glob.glob(self.sys + "/class/thermal/thermal_zone*"))}
+        return next((zones[t] for t in CPU_TEMP_ZONES if t in zones), None)
+
+    def _cpu_fan(self):
+        f = self.cfg.get("cpu_fan")
+        if not isinstance(f, dict) or not f.get("chip") or not f.get("pwm"):
+            return None  # no config: no reading (which header is the CPU's depends on the board)
+        return next((h + "/" + f["pwm"] for h in self.hwmons(f["chip"]) if os.path.exists(h + "/" + f["pwm"])), None)
+
+    def thread_order(self, ids):
+        """The first thread of each core, then their SMT siblings (core order kept); plain order without SMT."""
+        if self.th_order is None or sorted(self.th_order) != sorted(ids):
+            core, rank = {}, {}
+            for i in ids:
+                sib = parse_cpulist(rd(self.sys + "/devices/system/cpu/cpu%d/topology/thread_siblings_list" % i))
+                sib = sorted(sib) if i in sib else [i]
+                core[i], rank[i] = sib[0], sib.index(i)
+            self.th_order = sorted(ids, key=lambda i: (rank[i], core[i], i))
+        return self.th_order
+
     def cpu_load(self):
-        """Busy % since the last call, from /proc/stat: (whole CPU, [cpu0, cpu1, ...]). None the first time."""
-        text = rd("/proc/stat")
+        """Busy % since the last call, from /proc/stat: (whole CPU, [per thread, in thread_order()]). None the first
+        time."""
+        text = rd(self.proc + "/stat")
         if not text:
             return None, None
         now = {}
@@ -130,12 +261,13 @@ class Sensors:
                 return None
             (t1, i1), (t0, i0) = now[name], prev[name]
             return min(100, max(0, round(100 * (1 - (i1 - i0) / (t1 - t0)))))
-        threads = [busy("cpu%d" % i) for i in range(len(now) - 1)]
+        order = self.thread_order([int(k[3:]) for k in now if k != "cpu"])
+        threads = [busy("cpu%d" % i) for i in order]
         return busy("cpu"), threads if prev is not None else None
 
     def cpu(self):
-        t = self.hw_read("k10", "k10temp", "temp1_input")
-        p = self.hw_read("nct", "nct6799", "pwm2")
+        t = self.read("cputemp", self._cpu_temp)
+        p = self.read("cpufan", self._cpu_fan)
         load, threads = self.cpu_load()
         out = {"load": load,
                "temp": None if t is None else t // 1000,
@@ -144,32 +276,114 @@ class Sensors:
             out["th"] = threads
         return out
 
+    # ---- GPU ----
+    @staticmethod
+    def _has_fan(h):
+        return os.path.exists(h + "/pwm1") or os.path.exists(h + "/fan1_input")
+
+    def _gpu_resolve(self):
+        """Config override (`[gpu] pci` or `hwmon`), else: an amdgpu with a fan (discrete), NVIDIA (NVML), the amdgpu
+        with the most VRAM (an APU), Intel i915/xe. None: no GPU."""
+        g = self.cfg.get("gpu") if isinstance(self.cfg.get("gpu"), dict) else {}
+        amd = self.hwmons("amdgpu")
+        intel = self.hwmons("i915") + self.hwmons("xe")
+        vram = lambda h: rd_int(h + "/device/mem_info_vram_total") or 0  # noqa: E731
+        if g.get("pci"):
+            for kind, hs in (("amd", amd), ("intel", intel)):
+                for h in hs:
+                    if os.path.realpath(h + "/device").endswith("/" + g["pci"]):
+                        return kind, h
+            return self._nvml(g["pci"])
+        if g.get("hwmon"):
+            if g["hwmon"] == "none":
+                return None
+            if g["hwmon"] == "nvidia":
+                return self._nvml()
+            hs = sorted(self.hwmons(g["hwmon"]), key=lambda h: (not self._has_fan(h), -vram(h)))
+            return ("amd" if g["hwmon"] == "amdgpu" else "intel", hs[0]) if hs else None
+        fan = [h for h in amd if self._has_fan(h)]
+        if fan:
+            return "amd", max(fan, key=vram)
+        nv = self._nvml()
+        if nv:
+            return nv
+        if amd:
+            return "amd", max(amd, key=vram)
+        return ("intel", intel[0]) if intel else None
+
+    def _nvml(self, pci=None):
+        lib = nvml_open()
+        try:
+            return ("nvml", Nvml(lib, pci)) if lib else None
+        except (OSError, AttributeError) as e:
+            log("gpu", "NVIDIA: %s" % e)
+            return None
+
     def gpu(self):
-        def temp(n):
-            v = self.hw_read("gpu", "amdgpu", "temp%d_input" % n, "pwm1")
+        src = self.gpu_src
+        if src and src[0] in ("amd", "intel") and not os.path.isdir(src[1]):
+            src = None  # the hwmon went away (driver reload): find it again
+        if src is None and (self.gpu_at is None or time.monotonic() - self.gpu_at >= RESOLVE_EVERY):
+            self.gpu_at = time.monotonic()
+            src = self._gpu_resolve()
+            log("gpu", "GPU: %s" % ("none" if src is None else "NVML" if src[0] == "nvml" else src[0] + " " + src[1]))
+        self.gpu_src = src
+        if src is None:
+            return dict(NO_GPU)
+        if src[0] == "nvml":
+            return src[1].read()
+        return self.amd_gpu(src[1]) if src[0] == "amd" else self.intel_gpu(src[1])
+
+    def amd_gpu(self, h):
+        def temp(label, fallback=None):
+            p = self.labelled(h, "temp", (label,)) or fallback
+            v = rd_int(p) if p else None
             return None if v is None else v // 1000
-        h = self.hw("gpu", "amdgpu", "pwm1")
-        load = rd_int(h + "/device/gpu_busy_percent") if h else None
-        pw = self.hw_read("gpu", "amdgpu", "pwm1", "pwm1")
-        pm = rd_int(h + "/pwm1_max") if h else None
+
+        def scaled(f, div):
+            v = rd_int(h + "/" + f) if f else None
+            return None if v is None else v // div
+        labelled = os.path.exists(h + "/temp1_label")
+        pw = rd_int(h + "/pwm1")
+        pm = rd_int(h + "/pwm1_max")
         if not pm or pm <= 0:
             pm = 255
-        def scaled(f, div):
-            v = rd_int(h + "/" + f) if h else None
-            return None if v is None else v // div
-        vu = rd_int(h + "/device/mem_info_vram_used") if h else None
-        vt = rd_int(h + "/device/mem_info_vram_total") if h else None
-        return {"load": load, "edge": temp(1), "hot": temp(2), "mem": temp(3),
+        freq = lambda lab, n: os.path.basename(self.labelled(h, "freq", (lab,)) or "freq%d_input" % n)  # noqa: E731
+        vu = rd_int(h + "/device/mem_info_vram_used")
+        vt = rd_int(h + "/device/mem_info_vram_total")
+        return {"load": rd_int(h + "/device/gpu_busy_percent"),
+                "edge": temp("edge", None if labelled else h + "/temp1_input"), "hot": temp("junction"),
+                "mem": temp("mem"),
                 "fan": None if pw is None else pw * 100 // pm,
-                "pw": scaled("power1_average", 1000000), "pcap": scaled("power1_cap", 1000000),
-                "sclk": scaled("freq1_input", 1000000), "mclk": scaled("freq2_input", 1000000),
+                "pw": scaled("power1_average" if os.path.exists(h + "/power1_average") else "power1_input", 1000000),
+                "pcap": scaled("power1_cap", 1000000),
+                "sclk": scaled(freq("sclk", 1), 1000000), "mclk": scaled(freq("mclk", 2), 1000000),
                 "vram": None if vu is None else round(vu / 1073741824, 1),
                 "vramt": None if vt is None else round(vt / 1073741824)}
+
+    def intel_gpu(self, h):
+        """i915/xe hwmon: temperatures, power (average from the energy counter when there is no power reading),
+        the power cap and the GT clock where exposed. No busy % or VRAM in sysfs."""
+        def temp(*labels, fallback=None):
+            p = self.labelled(h, "temp", labels) or fallback
+            v = rd_int(p) if p else None
+            return None if v is None else v // 1000
+        pw = rd_int(h + "/power1_input")
+        if pw is None:
+            e, now = rd_int(h + "/energy1_input"), time.monotonic()
+            prev, self.energy_prev = self.energy_prev, (now, e) if e is not None else None
+            if e is not None and prev and now > prev[0] and e >= prev[1]:
+                pw = int((e - prev[1]) / (now - prev[0]))  # µJ/s = µW
+        cap = rd_int(h + "/power1_max") or rd_int(h + "/power1_crit")
+        clk = next((rd_int(f) for f in glob.glob(h + "/device/drm/card*/gt_act_freq_mhz")
+                    + glob.glob(h + "/device/tile0/gt0/freq0/act_freq")), None)
+        return dict(NO_GPU, edge=temp("pkg", fallback=h + "/temp1_input"), mem=temp("vram"),
+                    pw=None if pw is None else pw // 1000000, pcap=None if not cap else cap // 1000000, sclk=clk)
 
     def net(self, now):
         iface = None
         try:
-            with open("/proc/net/route") as f:
+            with open(self.proc + "/net/route") as f:
                 next(f)
                 for ln in f:
                     p = ln.split()
@@ -177,7 +391,7 @@ class Sensors:
                         iface = p[0]
                         break
             counters = {}
-            with open("/proc/net/dev") as f:
+            with open(self.proc + "/net/dev") as f:
                 for ln in list(f)[2:]:
                     name, _, rest = ln.partition(":")
                     p = rest.split()
@@ -197,32 +411,51 @@ class Sensors:
         return {"rx": max(0, int((rx - prev[2]) / dt)), "tx": max(0, int((tx - prev[3]) / dt))}
 
     def ram(self):
-        tot = av = None
+        """/proc/meminfo as htop 3.x's memory and swap meters show it (linux/LinuxMachine.c, linux/Platform.c):
+        used = total - free - cached - SReclaimable - buffers; cache = cached + SReclaimable - shared; zswap's
+        compressed pages move from used to "compressed", and its original size from swap used. GiB, 1 decimal."""
+        mi = {}
         try:
-            with open("/proc/meminfo") as f:
+            with open(self.proc + "/meminfo") as f:
                 for ln in f:
-                    if ln.startswith("MemTotal:"):
-                        tot = int(ln.split()[1])
-                    elif ln.startswith("MemAvailable:"):
-                        av = int(ln.split()[1])
-                        break
-        except (OSError, ValueError):
+                    k, _, v = ln.partition(":")
+                    if v.strip():
+                        mi[k] = int(v.split()[0])  # kB
+        except (OSError, ValueError, IndexError):
             pass
-        if not tot or av is None:
-            return {"used": None, "total": None, "pct": None, "dimm": []}
+        tot = mi.get("MemTotal")
         if self.dimm is None or (int(time.monotonic()) % 60 == 0):
-            self.dimm = [h + "/temp1_input" for h in self.hwmons("spd5118")]
+            self.dimm = [h + "/temp1_input" for h in sorted(glob.glob(self.sys + "/class/hwmon/hwmon*"))
+                         if rd(h + "/name") in DIMM_HWMON]
         dimm = []
         for p in self.dimm:
             v = rd_int(p)
             dimm.append(None if v is None else v // 1000)
-        used = tot - av
-        return {"used": round(used / 1048576, 1), "total": round(tot / 1048576),
-                "pct": used * 100 // tot, "dimm": dimm}
+        if not tot:
+            return {"used": None, "total": None, "pct": None, "dimm": dimm}
+        free, buf, cached = mi.get("MemFree", 0), mi.get("Buffers", 0), mi.get("Cached", 0)
+        shr, srecl = mi.get("Shmem", 0), mi.get("SReclaimable", 0)
+        diff = free + cached + srecl + buf
+        used = tot - diff if tot >= diff else tot - free
+        avail = min(mi.get("MemAvailable") or free, tot)
+        zcomp, zorig = mi.get("Zswap", 0), mi.get("Zswapped", 0)
+        swapt = mi.get("SwapTotal", 0)
+        swap = swapt - mi.get("SwapFree", 0) - mi.get("SwapCached", 0)
+        if zcomp or zorig:
+            used -= zcomp
+            swap = max(0, swap - zorig)
 
-    @staticmethod
-    def nvme_temp_path(dev):
-        for hd in glob.glob("/sys/block/%s/device/hwmon*" % dev):
+        def g(kb):
+            return round(kb / 1048576, 1)
+        out = {"used": g(used), "total": g(tot), "pct": used * 100 // tot, "buf": g(buf), "shr": g(shr),
+               "cache": g(cached + srecl - shr), "avail": g(avail), "swap": g(swap), "swapt": g(swapt)}
+        if zcomp:
+            out["cmp"] = g(zcomp)
+        out["dimm"] = dimm
+        return out
+
+    def nvme_temp_path(self, dev):
+        for hd in glob.glob(self.sys + "/block/%s/device/hwmon*" % dev):
             if not os.path.exists(hd + "/temp1_input"):
                 continue
             for lab in sorted(glob.glob(hd + "/temp*_label")):
@@ -231,11 +464,10 @@ class Sensors:
             return hd + "/temp1_input"
         return None
 
-    @staticmethod
-    def sata_temp_path(dev):
+    def sata_temp_path(self, dev):
         # The drivetemp kernel module exposes SATA SMART temperatures as hwmon under the disk's
         # SCSI device. Without the module there is no path and the temperature stays null.
-        for t in glob.glob("/sys/block/%s/device/hwmon/hwmon*/temp1_input" % dev):
+        for t in glob.glob(self.sys + "/block/%s/device/hwmon/hwmon*/temp1_input" % dev):
             return t
         return None
 
@@ -245,7 +477,7 @@ class Sensors:
         awake anyway), plus once when first seen; SSDs are read every SATA_TEMP_EVERY seconds."""
         rot = self.disk_rot.get(dev)
         if rot is None:
-            rot = self.disk_rot[dev] = rd("/sys/block/%s/queue/rotational" % dev) == "1"
+            rot = self.disk_rot[dev] = rd(self.sys + "/block/%s/queue/rotational" % dev) == "1"
         last_t, last_read = self.disk_sata.get(dev, (None, None))
         due = last_read is None or now - last_read >= SATA_TEMP_EVERY
         if due and (not rot or last_read is None or now - self.disk_io.get(dev, -1e9) <= SATA_HDD_ACTIVE):
@@ -261,7 +493,7 @@ class Sensors:
     def disks(self, now):
         cur = {}
         try:
-            with open("/proc/diskstats") as f:
+            with open(self.proc + "/diskstats") as f:
                 for ln in f:
                     p = ln.split()
                     if len(p) > 9 and DISK_RE.match(p[2]):
@@ -301,7 +533,7 @@ class Sensors:
             elif dev.startswith("sd"):
                 t = self.sata_temp(dev, now, None)
             if dev not in self.disk_usb:
-                self.disk_usb[dev] = "/usb" in os.path.realpath("/sys/block/" + dev)
+                self.disk_usb[dev] = "/usb" in os.path.realpath(self.sys + "/block/" + dev)
             m = re.match(r"nvme(\d+)n\d+$", dev)
             entry = {"n": "n" + m.group(1) if m else dev, "t": t, "r": rate_r, "w": rate_w}
             if self.disk_usb[dev]:
@@ -331,14 +563,16 @@ PLAYER_IF = MPRIS + "Player"
 PROPS_IF = "org.freedesktop.DBus.Properties"
 MEDIA_RETRY = 10.0    # seconds between session-bus reconnect attempts
 MEDIA_RESYNC = 5.0    # resend M this often while playing
-# Audio controls (X line, CMD out / CMD mic): (substring of the sink name, label, icon).
-AUDIO_OUTPUTS = [("FiiO_K5_Pro", "FiiO K5 Pro", "headphones"),
-                 ("pci-0000_0f_00.6.analog-stereo", "Onboard", "speaker")]
-AUDIO_MIC = "HyperX_SoloCast"  # hardware source (NOT the default easyeffects_source)
+# Audio controls (X line, CMD out / CMD mic). With `[audio] outputs` / `mic` in the config, those (matched by a
+# substring of the sink/source name); without, every hardware sink and the first hardware input.
+AUDIO_HW_SINKS = ("alsa_output.", "bluez_output.", "bluez_sink.")      # PipeWire and PulseAudio names
+AUDIO_HW_MICS = ("alsa_input.", "bluez_input.", "bluez_source.")        # virtual sources are never the mic
+AUDIO_OUTS_MAX = 8   # outputs in X at most (the panel keeps 8, shows 4 chips or the current one and "+N")
+AUDIO_LABEL_MAX = 31 # bytes per label: 8 outputs and the mic stay well inside the 1023-byte line
 AUDIO_DEBOUNCE = 0.2           # seconds to coalesce pactl events
 
-# Weather (W line), open-meteo.
-WEATHER_LAT, WEATHER_LON, WEATHER_TZ = 52.2297, 21.0122, "Europe/Warsaw"
+# Weather (W line), open-meteo, for `[weather]` in the config (name, lat, lon, tz; --setup finds them). Without it
+# there is no W line and the weather tile keeps its placeholder.
 WEATHER_EVERY = 900.0   # seconds between fetches
 WEATHER_RETRY = 120.0   # after a failed fetch
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -620,10 +854,17 @@ class MediaSync:
 
 
 class Audio:
-    """Default output / SoloCast mute via pactl: one long-lived `pactl subscribe` child
+    """Default output / mic mute via pactl: one long-lived `pactl subscribe` child
     (read inside the select loop) plus short queries on debounced events."""
 
-    def __init__(self):
+    def __init__(self, config=None):
+        a = (CONFIG if config is None else config).get("audio")
+        a = a if isinstance(a, dict) else {}
+        self.outputs = [(o["match"], o.get("label") or o["match"], o.get("icon", "speaker")) for o in
+                        a.get("outputs", []) if isinstance(o, dict) and o.get("match")] or None  # None: auto
+        m = a.get("mic")
+        self.mic_cfg = (m["match"], m.get("label") or m["match"]) if isinstance(m, dict) and m.get("match") else None
+        self.no_mic = m is False  # `mic = false`: no mic card state at all
         self.proc = None
         self.fdn = None
         self.buf = b""
@@ -632,7 +873,7 @@ class Audio:
         self.dirty_at = None
         self.force = True
         self.last = None
-        self.mic = None  # cached full SoloCast source name; cleared on new/remove events
+        self.mic = None  # cached (full source name, label) of the mic; cleared on new/remove events
 
     @staticmethod
     def _pactl(*args):
@@ -699,21 +940,82 @@ class Audio:
         out = self._pactl("list", "short", kind)
         return [ln.split("\t")[1] for ln in out.splitlines() if "\t" in ln] if out else []
 
+    def _devices(self, kind):
+        """[{name, description, properties}] of the sinks or sources: `pactl -f json list` (pactl 16+, PipeWire or
+        PulseAudio), else the plain `pactl list` text (LC_ALL=C)."""
+        try:
+            d = json.loads(self._pactl("-f", "json", "list", kind) or "")
+            return [x for x in d if isinstance(x, dict) and isinstance(x.get("name"), str)]
+        except ValueError:
+            pass
+        out, cur, props = [], None, None
+        for ln in (self._pactl("list", kind) or "").splitlines():
+            if re.match(r"^(Sink|Source) #", ln):
+                cur, props = {"name": None, "description": "", "properties": {}}, False
+                out.append(cur)
+            elif cur is not None and ln.startswith("\t") and not ln.startswith("\t\t"):
+                k, _, v = ln.strip().partition(": ")
+                props = k == "Properties:"
+                if k in ("Name", "Description"):
+                    cur[k.lower()] = v
+            elif cur is not None and props and " = " in ln:
+                k, _, v = ln.strip().partition(" = ")
+                cur["properties"][k] = v.strip('"')
+        return [x for x in out if x["name"]]
+
+    @staticmethod
+    def cut(text):
+        """A label at most AUDIO_LABEL_MAX bytes, cut on a character boundary."""
+        return text.encode()[:AUDIO_LABEL_MAX].decode("utf-8", "ignore")
+
+    @staticmethod
+    def icon_for(d):
+        """headphones / speaker / hdmi / bluetooth for a hardware sink."""
+        name, desc = d["name"].lower(), (d.get("description") or "").lower()
+        if name.startswith("bluez"):
+            return "bluetooth"
+        if "hdmi" in name or "hdmi" in desc or "displayport" in desc:
+            return "hdmi"
+        props = d.get("properties") or {}
+        return "headphones" if props.get("device.form_factor") in ("headphone", "headset") else "speaker"
+
+    def _outputs(self):
+        """[(sink name, label, icon)] of the outputs present now, in tap order: the config's (filtered, ordered,
+        renamed by it) or every hardware sink (monitors, EasyEffects and other virtual sinks are never hardware)."""
+        devs = self._devices("sinks")
+        if self.outputs:
+            out = [(n, label, icon) for match, label, icon in self.outputs
+                   for n in [next((d["name"] for d in devs if match in d["name"]), None)] if n]
+        else:
+            out = [(d["name"], d.get("description") or d["name"], self.icon_for(d)) for d in devs
+                   if d["name"].startswith(AUDIO_HW_SINKS)]
+        return [(n, self.cut(label), icon) for n, label, icon in out[:AUDIO_OUTS_MAX]]
+
     def _mic(self):
-        if self.mic is None:
-            self.mic = next((n for n in self._names("sources")
-                             if AUDIO_MIC in n and not n.endswith(".monitor")), None)
+        """(full source name, label) of the mic, or None."""
+        if self.mic is None and not self.no_mic:
+            srcs = [d for d in self._devices("sources") if not d["name"].endswith(".monitor")]
+            if self.mic_cfg:
+                self.mic = next(((d["name"], self.mic_cfg[1]) for d in srcs if self.mic_cfg[0] in d["name"]), None)
+            else:  # wired first: picking a Bluetooth headset's mic would switch it to the headset profile
+                d = next((d for prefix in AUDIO_HW_MICS for d in srcs if d["name"].startswith(prefix)), None)
+                self.mic = (d["name"], d.get("description") or d["name"]) if d else None
         return self.mic
 
     def _state(self):
         default = self._pactl("get-default-sink")
-        out = next((i for i, o in enumerate(AUDIO_OUTPUTS) if default and o[0] in default), None)
+        outs = self._outputs()
+        out = next((i for i, o in enumerate(outs) if default and o[0] in default), None)
         mic = self._mic()
-        muted = self._pactl("get-source-mute", mic) if mic else None
+        muted = self._pactl("get-source-mute", mic[0]) if mic else None
         if mic and muted is None:
             self.mic = None  # stale name: re-resolve on the next query
-        return {"out": out, "outs": [o[1] for o in AUDIO_OUTPUTS], "icons": [o[2] for o in AUDIO_OUTPUTS],
-                "mic": None if muted is None else int("yes" in muted)}
+        x = {"out": out, "outs": [o[1] for o in outs], "icons": [o[2] for o in outs],
+             "mic": None if muted is None else int("yes" in muted)}
+        label = self.mic_cfg[1] if self.mic_cfg else mic[1] if mic else None
+        if label:
+            x["micname"] = self.cut(label)
+        return x
 
     def poll(self, now):
         """X line when the state changed (or was forced), else None."""
@@ -730,15 +1032,19 @@ class Audio:
         if cmd == "mic":
             mic = self._mic()
             if mic:
-                self._pactl("set-source-mute", mic, "toggle")
-        elif cmd == "out":
-            sinks = self._names("sinks")
-            avail = [next((n for n in sinks if o[0] in n), None) for o in AUDIO_OUTPUTS]
-            avail = [n for n in avail if n]
+                self._pactl("set-source-mute", mic[0], "toggle")
+        elif cmd == "out" or cmd.startswith("out "):  # the next output, or `out <i>`: that one (a chip on the panel)
+            avail = [o[0] for o in self._outputs()]
             if not avail:
                 return
             cur = self._pactl("get-default-sink")
-            target = avail[(avail.index(cur) + 1) % len(avail)] if cur in avail else avail[0]
+            pick = cmd[4:].strip()
+            if pick.isdigit():
+                if int(pick) >= len(avail):
+                    return
+                target = avail[int(pick)]
+            else:
+                target = avail[(avail.index(cur) + 1) % len(avail)] if cur in avail else avail[0]
             self._pactl("set-default-sink", target)
         self.force = True
 
@@ -957,9 +1263,13 @@ class Gsi:
                 self._clear("gone", now)
 
     def planted_line(self, now):
-        """B planted <ms since the plant> <C4 ms> <hint margin ms> <1 = the error is measured>"""
-        return "B planted %d %d %d %d" % (round((now - self.planted_at) * 1000), self.total_ms,
-                                          round(self.margin() * 1000), self.measured())
+        """B planted <ms since the plant> <C4 ms> <hint margin ms> <1 = the error is measured>
+        A negative calibration puts the plant a little in the future; panels up to 0.3.5 reject a negative <ms>
+        (ERR bomb, no timer), so that time goes into the fuse instead: same time left, ms never below 0."""
+        ms, total = round((now - self.planted_at) * 1000), self.total_ms
+        if ms < 0:
+            ms, total = 0, total - ms
+        return "B planted %d %d %d %d" % (ms, total, round(self.margin() * 1000), self.measured())
 
     def _drain(self, now):
         """[(B line, phase_countdowns note)] for the news since the last call (and clears the wake-up pipe)."""
@@ -1007,15 +1317,26 @@ class Gsi:
         return line
 
 
+def weather_place(config=None):
+    """The config's [weather] {name, lat, lon, tz}, or None."""
+    w = (CONFIG if config is None else config).get("weather")
+    ok = isinstance(w, dict) and all(isinstance(w.get(k), (int, float)) for k in ("lat", "lon"))
+    return w if ok else None
+
+
 class Weather:
     """open-meteo forecast fetched in a worker thread; `line` is the latest good W line."""
 
-    def __init__(self):
+    def __init__(self, config=None):
         self.line = None
         self.ver = 0
         self.thread = None
+        self.place = weather_place(config)
 
     def start(self):
+        if self.place is None:
+            log("weather", "weather off: no [weather] in the config (esp32dash.py --setup)")
+            return
         if self.thread is None:
             self.thread = threading.Thread(target=self._run, daemon=True)
             self.thread.start()
@@ -1023,7 +1344,7 @@ class Weather:
     def _run(self):
         while True:
             try:
-                self.line = build_weather(fetch_weather())
+                self.line = build_weather(fetch_weather(self.place))
                 self.ver += 1
                 log("weather", "weather updated")
                 delay = WEATHER_EVERY
@@ -1037,9 +1358,9 @@ class Weather:
         return (self.line, self.ver) if self.line and self.ver != sent_ver else None
 
 
-def fetch_weather():
+def fetch_weather(place):
     q = urllib.parse.urlencode({
-        "latitude": WEATHER_LAT, "longitude": WEATHER_LON, "timezone": WEATHER_TZ, "forecast_days": 5,
+        "latitude": place["lat"], "longitude": place["lon"], "timezone": place.get("tz") or "auto", "forecast_days": 5,
         "current": "temperature_2m,apparent_temperature,weather_code,is_day,relative_humidity_2m,"
                    "wind_speed_10m,precipitation",
         "hourly": "temperature_2m,weather_code,precipitation_probability",
@@ -1427,7 +1748,7 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi):
                         media.media.command(cmd)
                         media.force = True
                         next_s = time.monotonic()  # send M (and S) now
-                    elif cmd in ("out", "mic"):
+                    elif cmd in ("out", "mic") or re.fullmatch(r"out \d+", cmd):
                         audio.command(cmd)  # sets audio.force: X goes out below
                     elif cmd == "art":
                         media.resync()
@@ -1458,6 +1779,220 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi):
                 next_s = now + 1
 
 
+# ---- one-time interactive setup: `esp32dash.py --setup` ----
+# Picks the hardware from what is detected (stdlib only, plain prompts) and writes CONFIG_PATH. Never opens a serial
+# port or touches the service. Every step: Enter keeps the current choice, 0 = auto.
+NON_CPU_CHIPS = ("nvme", "drivetemp", "amdgpu", "i915", "xe", "spd5118", "jc42", "ee1004")
+GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
+
+
+def geocode(name):
+    """open-meteo's geocoding (no key): [{name, admin1, country, latitude, longitude, timezone}]."""
+    q = urllib.parse.urlencode({"name": name, "count": 8, "language": "en", "format": "json"})
+    with urllib.request.urlopen(GEOCODE_URL + "?" + q, timeout=10) as r:
+        return json.load(r).get("results") or []
+
+
+def to_toml(cfg):
+    """The config as TOML (tomllib reads it back as the same dict): plain values and inline tables at the top,
+    then one [table] per other dict."""
+    def val(v):
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        if isinstance(v, (int, float)):
+            return repr(v)
+        if isinstance(v, str):
+            return json.dumps(v, ensure_ascii=False)
+        if isinstance(v, dict):
+            return "{ " + ", ".join("%s = %s" % (k, val(x)) for k, x in v.items()) + " }"
+        if isinstance(v, list):
+            return "[\n" + "".join("  %s,\n" % val(x) for x in v) + "]"
+        raise TypeError(v)
+    inline = ("cpu_temp", "cpu_fan")
+    out = ["# esp32dash config, written by `esp32dash.py --setup`. Every key is optional: what is missing is",
+           "# auto-detected. See host/config.example.toml."]
+    out += ["%s = %s" % (k, val(v)) for k, v in cfg.items() if not isinstance(v, dict) or k in inline]
+    for k, v in cfg.items():
+        if isinstance(v, dict) and k not in inline:
+            out += ["", "[%s]" % k] + ["%s = %s" % (kk, val(vv)) for kk, vv in v.items()]
+    return "\n".join(out) + "\n"
+
+
+def setup(inp=input, out=print, sys_root="/sys", proc_root="/proc", path=None, find_city=geocode, sleep=time.sleep,
+          audio=None):
+    path = path or CONFIG_PATH
+    cfg = load_config(path)
+    s = Sensors(sys_root, proc_root, config={})
+    audio = audio or Audio(config={})
+
+    def choose(title, items, current, letters=None):
+        """items: [(text, value)]; letters: {letter: what it does}. Returns a value, "keep", "auto" or a letter."""
+        letters = letters or {}
+        out("\n%s (now: %s)" % (title, current))
+        for i, (text, _) in enumerate(items, 1):
+            out("  %d. %s" % (i, text))
+        out("  0. auto" + "".join(", %s = %s" % kv for kv in letters.items()))
+        while True:
+            a = inp("> ").strip().lower()
+            if a == "":
+                return "keep"
+            if a == "0":
+                return "auto"
+            if a in letters:
+                return a
+            if a.isdigit() and 1 <= int(a) <= len(items):
+                return items[int(a) - 1][1]
+            out("  ? a number from the list, 0, or Enter")
+
+    def apply(key, pick, table=None):
+        d = cfg if table is None else cfg.setdefault(table, {})
+        if pick == "auto":
+            d.pop(key, None)
+        elif pick != "keep":
+            d[key] = pick
+        if table is not None and not cfg[table]:
+            del cfg[table]
+
+    def now(key, table=None):
+        d = cfg.get(table, {}) if table else cfg
+        return json.dumps(d[key], ensure_ascii=False) if key in d else "auto"
+
+    out("esp32dash setup: pick this PC's hardware. Enter keeps the current choice, 0 = auto-detect.")
+    # 1. CPU temperature
+    items = []
+    for h in sorted(glob.glob(s.sys + "/class/hwmon/hwmon*")):
+        chip = rd(h + "/name")
+        if chip in NON_CPU_CHIPS:
+            continue
+        for f in sorted(glob.glob(h + "/temp*_input")):
+            v, n = rd_int(f), os.path.basename(f)[:-6]
+            label = rd(h + "/%s_label" % n) or n
+            if v is not None:
+                items.append(("%s %s: %d °C" % (chip, label, v // 1000), {"chip": chip, "sensor": label}))
+    for z in sorted(glob.glob(s.sys + "/class/thermal/thermal_zone*")):
+        v = rd_int(z + "/temp")
+        if v is not None:
+            items.append(("thermal zone %s: %d °C" % (rd(z + "/type"), v // 1000), {"zone": rd(z + "/type")}))
+    apply("cpu_temp", choose("1. CPU temperature", items, now("cpu_temp")))
+
+    # 2. CPU fan: every PWM channel, with its fan's RPM; `w` watches them for 10 s
+    chans = []
+    for h in sorted(glob.glob(s.sys + "/class/hwmon/hwmon*")):
+        for f in sorted(glob.glob(h + "/pwm[0-9]*")):
+            if re.fullmatch(r"pwm\d+", os.path.basename(f)):
+                chans.append((h, rd(h + "/name"), os.path.basename(f)))
+
+    def chan_text(h, chip, pwm):
+        v, rpm = rd_int(h + "/" + pwm), rd_int(h + "/fan%s_input" % pwm[3:])
+        return "%s %s: %s%s" % (chip, pwm, "--" if v is None else "%d %%" % (v * 100 // 255),
+                                "" if rpm is None else ", fan%s %d RPM" % (pwm[3:], rpm))
+    while True:
+        pick = choose("2. CPU fan: which PWM channel drives the CPU cooler (load the CPU and press w to watch)",
+                      [(chan_text(*c), {"chip": c[1], "pwm": c[2]}) for c in chans], now("cpu_fan"),
+                      {"w": "watch for 10 s"} if chans else None)
+        if pick != "w":
+            break
+        for _ in range(10):
+            out("  " + " | ".join(chan_text(*c) for c in chans))
+            sleep(1)
+    apply("cpu_fan", pick)
+
+    # 3. GPU
+    items = []
+    for h in s.hwmons("amdgpu"):
+        vt = rd_int(h + "/device/mem_info_vram_total") or 0
+        pci = os.path.basename(os.path.realpath(h + "/device"))
+        items.append(("AMD %s, %d GiB VRAM%s" % (pci, round(vt / 1073741824), ", fan" if s._has_fan(h) else ""),
+                      {"pci": pci}))
+    nv = s._nvml()
+    if nv:
+        items.append(("NVIDIA (NVML)", {"hwmon": "nvidia"}))
+    for h in s.hwmons("i915") + s.hwmons("xe"):
+        items.append(("Intel %s %s" % (rd(h + "/name"), os.path.basename(os.path.realpath(h + "/device"))),
+                      {"pci": os.path.basename(os.path.realpath(h + "/device"))}))
+    items.append(("none (the GPU card shows --)", {"hwmon": "none"}))
+    apply("gpu", choose("3. GPU", items, now("gpu")))
+
+    # 4. Audio outputs, in tap order, with labels and icons
+    sinks = [d for d in audio._devices("sinks") if d["name"].startswith(AUDIO_HW_SINKS)]
+    cur = cfg.get("audio", {}).get("outputs")
+    out("\n4. Audio outputs (now: %s)" % (", ".join(o.get("label", o.get("match", "?")) for o in cur) if cur else "auto"))
+    for i, d in enumerate(sinks, 1):
+        out("  %d. %s  [%s]" % (i, d.get("description") or d["name"], d["name"]))
+    out("  numbers in tap order (e.g. 2 1), 0 = auto: every hardware output")
+    while True:
+        a = inp("> ").strip()
+        nums = a.replace(",", " ").split()
+        if a in ("", "0") or (nums and all(n.isdigit() and 1 <= int(n) <= len(sinks) for n in nums)):
+            break
+        out("  ? numbers from the list, 0, or Enter")
+    if a == "0":
+        apply("outputs", "auto", "audio")
+    elif a:
+        outs = []
+        for n in nums:
+            d = sinks[int(n) - 1]
+            label = Audio.cut(inp("  label for %s [%s]: " % (d["name"], Audio.cut(d.get("description") or d["name"])))
+                              .strip() or d.get("description") or d["name"])
+            icon = Audio.icon_for(d)
+            a2 = inp("  icon h(eadphones) / s(peaker) / m(onitor) / b(luetooth) [%s]: " % icon).strip().lower()
+            icon = {"h": "headphones", "s": "speaker", "m": "hdmi", "b": "bluetooth"}.get(a2[:1], icon)
+            outs.append({"match": d["name"], "label": label, "icon": icon})
+        apply("outputs", outs, "audio")
+
+    # 5. Mic
+    srcs = [d for d in audio._devices("sources") if d["name"].startswith(AUDIO_HW_MICS)
+            and not d["name"].endswith(".monitor")]
+    pick = choose("5. Microphone", [("%s  [%s]" % (d.get("description") or d["name"], d["name"]), d) for d in srcs],
+                  now("mic", "audio"), {"n": "no microphone"})
+    if pick == "n":
+        apply("mic", False, "audio")
+    elif isinstance(pick, dict):
+        label = inp("  label [%s]: " % Audio.cut(pick.get("description") or pick["name"])).strip()
+        apply("mic", {"match": pick["name"], "label": Audio.cut(label or pick.get("description") or pick["name"])},
+              "audio")
+    else:
+        apply("mic", pick, "audio")
+
+    # 6. Weather: a city from open-meteo's geocoding, or none
+    w = cfg.get("weather")
+    out("\n6. Weather city (now: %s); Enter keeps it, 0 = no weather" % (w.get("name") if w else "none"))
+    while True:
+        a = inp("city> ").strip()
+        if a in ("", "0"):
+            if a == "0":
+                cfg.pop("weather", None)
+            break
+        try:
+            found = find_city(a)
+        except Exception as e:
+            out("  search failed: %s" % e)
+            continue
+        if not found:
+            out("  nothing found; another name, or Enter")
+            continue
+        for i, r in enumerate(found, 1):
+            out("  %d. %s, %s, %s (%.4f, %.4f, %s)" % (i, r.get("name"), r.get("admin1", ""), r.get("country", ""),
+                                                      r["latitude"], r["longitude"], r.get("timezone", "auto")))
+        b = inp("> ").strip()
+        if b.isdigit() and 1 <= int(b) <= len(found):
+            r = found[int(b) - 1]
+            cfg["weather"] = {"name": r.get("name", a), "lat": r["latitude"], "lon": r["longitude"],
+                              "tz": r.get("timezone") or "auto"}
+            break
+
+    text = to_toml(cfg)
+    out("\n" + text)
+    if inp("Write it to %s? [y/N] " % path).strip().lower() == "y":
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+        out("Written. Apply it with: systemctl --user restart esp32dash")
+        return 0
+    out("Not written.")
+    return 1
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--scan", default=SCAN_GLOB, metavar="GLOB",
@@ -1468,7 +2003,12 @@ def main():
                          "which repeats READY; a 0.3.1 desk is then never fed)")
     ap.add_argument("--dry-run", action="store_true", help="print S lines to stdout, no serial")
     ap.add_argument("--once", action="store_true", help="with --dry-run: print one snapshot and exit")
+    ap.add_argument("--setup", action="store_true",
+                    help="pick this PC's hardware and weather city once, interactively, and write %s" % CONFIG_PATH)
     a = ap.parse_args()
+    if a.setup:
+        sys.exit(setup())
+    CONFIG.update(load_config(CONFIG_PATH))
     sensors = Sensors()
     signal.signal(signal.SIGTERM, on_sigterm)
     try:

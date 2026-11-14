@@ -1,13 +1,13 @@
 # PC ↔ panel serial protocol
 
-The link is the panel's USB-C port: CH340 → UART0, **460800 8N1** since 0.3.0 (115200 before). On the PC the host tries every `/dev/serial/by-path/*-port0` with a CH340 (USB `1a86:7523`) and feeds the one that says `READY dash`. The bedside clock has the same CH340 and no serial number either, and the owner moves one cable between the two.
+The link is the panel's USB-C port: CH340 → UART0, **460800 8N1** since 0.3.0 (115200 before). On the PC the host tries every `/dev/serial/by-path/*-port0` with a CH340 (USB `1a86:7523`) and feeds the one that says `READY dash`. Another board with a CH340 (a second panel with other firmware, say) has no serial number either, and may be on the same cable.
 
 The firmware switches UART0 to 460800 just before it prints `READY`. Everything earlier (the ROM bootloader, the early boot log) still goes out at 115200, so the host sees a burst of garbage after each reset and ignores it. The host's `LINK_BAUD` and the firmware's `LINK_BAUD` (`firmware/main/link.c`) must match.
 
 **Opening the port must not reset the board.** Up to 0.3.1 the host set `dtr = rts = False` before `open()`, so pyserial cleared DTR first. For that moment RTS was asserted alone, and the auto-reset transistor T1 pulled EN low: every open reset the board. Since 13.11.2026 the host leaves both at `True`. The kernel raises both lines together on open and drops both together on close, which the auto-reset ignores. This comes from reading the pyserial and ch341 sources; it has not been checked on the hardware. The host:
 - never writes before it has read `READY dash`;
 - on the first open, listens for 5 s (0.3.2+ says `READY` again every 3 s while the host is silent). If the board stays silent, it pulses the reset once, esptool-style (RTS alone, then release), and listens 6 more seconds. A dash panel up to 0.3.1 says `READY` only at boot. `--no-reset` turns the pulse off;
-- leaves any board that says something else (`READY room`, the bedside clock), or nothing, closed and untouched until its device node goes away (unplug or cable swap). It opens it at most once per plug-in, and never writes to it;
+- leaves any board that says something else (`READY <other>`), or nothing, closed and untouched until its device node goes away (unplug or cable swap). It opens it at most once per plug-in, and never writes to it;
 - backs off 5, 10, 20, up to 60 s between opens of the same board.
 
 Every message is one line of ASCII ending in `\n`. Each side ignores lines it doesn't understand. The ROM bootloader, ESP-IDF logs and other noise share UART0 with the protocol.
@@ -19,7 +19,7 @@ Every message is one line of ASCII ending in `\n`. Each side ignores lines it do
 | `READY dash <fw-version> heap int=<free>/<largest> min=<lowest> psram=<free> lvgl_stack_free=<bytes> rst=<reason>` | After the UI is up and the serial reader is listening. Since 0.3.2 it is also sent again every 3 s while no line has come from the host for 3 s, so a host that opened the port without a reset still learns what is there. The heap fields (0.3.2+, bytes: internal RAM free and largest block, lowest free since boot, PSRAM free, LVGL task stack never used) are diagnostics. `rst=` (0.3.5+) is the last reset, `esp_reset_reason()` by name: `POWERON`, `EXT`, `SW`, `PANIC`, `INT_WDT`, `TASK_WDT`, `WDT`, `DEEPSLEEP`, `BROWNOUT`, `SDIO`, `USB`, `JTAG`, `EFUSE`, `PWR_GLITCH`, `CPU_LOCKUP`, else `UNKNOWN`. Hosts match only `READY dash`; any other `READY <name>` is not a dash panel. The host answers every `READY dash` with `PWR on` (0.3.5+), `T` and a full resend. |
 | `HEAP int=<free>/<largest> min=<lowest> psram=<free> lvgl_stack_free=<bytes> up=<n>min rst=<reason>` | Since 0.3.4, every 5 min whatever the host does: the panel's memory over uptime. The fields are as in `READY`, plus uptime in minutes (`rst=` since 0.3.5). The host writes each one to the journal as `panel HEAP ...`. |
 | `OK time <secs>` | Reply to `T`. |
-| `CMD prev` / `CMD toggle` / `CMD next` / `CMD out` / `CMD mic` | The user tapped a media button on the clock tile. The host runs MPRIS `Previous` / `PlayPause` / `Next` on the current player, then sends a fresh `M` straight away. `CMD out` switches the PC's default audio output to the next one in the host's list. `CMD mic` toggles mute on the HyperX SoloCast hardware source. After either, the host sends a fresh `X`. |
+| `CMD prev` / `CMD toggle` / `CMD next` / `CMD out` / `CMD out <i>` / `CMD mic` | The user tapped a media button on the clock tile. The host runs MPRIS `Previous` / `PlayPause` / `Next` on the current player, then sends a fresh `M` straight away. `CMD out` switches the PC's default audio output to the next one in the host's list. `CMD mic` toggles mute on the mic's hardware source. After either, the host sends a fresh `X`. |
 | `ERR <what>` | A line it couldn't parse, e.g. `ERR json`. Debug aid only. |
 
 `S` lines get no reply, to keep the link quiet at one line per second.
@@ -30,7 +30,7 @@ Every message is one line of ASCII ending in `\n`. Each side ignores lines it do
 |---|---|
 | `T<secs>` | Local wall-clock time as seconds since 1970-01-01, **with the UTC offset already added** (`int(now + localtime(now).tm_gmtoff)`). The panel treats it as UTC and has no timezone handling. The host sends it after `READY`, then once an hour. |
 | `S<json>` | Stats snapshot, about once a second, **at most 1023 bytes** after the `S`. |
-| `X<json>` | Audio-control state for the controls tile: the current output and SoloCast mute. Sent after `READY`, on any change (event-driven, from `pactl subscribe`), and after `CMD out`/`CMD mic`. |
+| `X<json>` | Audio-control state for the controls tile: the current output and the mic's mute. Sent after `READY`, on any change (event-driven, from `pactl subscribe`), and after `CMD out`/`CMD mic`. |
 | `W<json>` | Weather for the weather tile. Sent after `READY` and whenever a new forecast is fetched (every 15 min). At most 1023 bytes. |
 | `M<json>` | Now-playing state for the clock tile's media bar. Sent immediately on any change (track, status, player), after a `CMD`, after `READY`, and every 5 s while playing so the position stays in sync. `M{}` means no player, and the panel hides the media bar. At most 1023 bytes. |
 
@@ -126,35 +126,42 @@ It's sent as one line with no spaces. The example above is wrapped only to be re
 | Field | Unit | PC source (same as the waybar scripts in `~/.config/waybar/scripts/`) |
 |---|---|---|
 | `cpu.load` | % (int) | aggregate busy % from `/proc/stat` deltas |
-| `cpu.temp` | °C (int) | hwmon `k10temp` `temp1_input` (Tctl) |
-| `cpu.th` | list of % (int) | Since 13.11.2026 (panel 0.3.3): busy % of each logical CPU, `cpu0` first (16 on the 7800X3D; `cpuN` and `cpuN+8` are SMT siblings), from the same `/proc/stat` read as `cpu.load`. Left out of the first snapshot (no delta yet); `null` for a CPU with no data. The panel shows up to 16 and treats anything that is not a number as unknown; older panels ignore it. Adds at most ~70 bytes (a worst-case S is ~770). |
-| `cpu.fan` | % (int) | hwmon `nct6799` **`pwm2`** × 100 / 255. pwm1 shows a false ~67 % (see `cpu.sh`). |
-| `gpu.load` | % | the `amdgpu` hwmon **that has `pwm1`**, i.e. the dGPU, not the iGPU: `device/gpu_busy_percent` |
-| `gpu.edge` / `gpu.hot` / `gpu.mem` | °C | the same hwmon's `temp1_input` / `temp2_input` (junction) / `temp3_input` |
-| `gpu.fan` | % | `pwm1 * 100 / pwm1_max` |
-| `gpu.pw` / `gpu.pcap` | W (int) | the same hwmon's `power1_average` / `power1_cap`, in µW / 1e6 |
-| `gpu.sclk` / `gpu.mclk` | MHz (int) | `freq1_input` / `freq2_input`, in Hz / 1e6 |
-| `gpu.vram` / `gpu.vramt` | GiB (1 decimal / int) | `device/mem_info_vram_used` / `device/mem_info_vram_total` |
+| `cpu.temp` | °C (int) | Auto-detected (since 0.3.5-rc3; see README.md "Other PCs"): hwmon `k10temp` or `zenpower` labelled `Tctl`, or `coretemp` labelled `Package id 0`. Otherwise the thermal zone `x86_pkg_temp`, then `cpu-thermal`, then `acpitz`. |
+| `cpu.th` | list of % (int) | Since 13.11.2026 (panel 0.3.3): busy % of each logical CPU, from the same `/proc/stat` read as `cpu.load`. Order (0.3.5-rc3): each core's first thread, then their SMT siblings in the same core order (`topology/thread_siblings_list`); without SMT, cpu0 first. On the 7800X3D that is cpu0-7 then cpu8-15. Left out of the first snapshot (no delta yet); `null` for a CPU with no data. Since 0.3.5-rc3 the panel shows up to 32, the first half on the left and the second half on the right (up to 16 before). It treats anything that is not a number as unknown; older panels ignore it. 32 threads add ~130 bytes (S stays under 1023, and the host drops disks if not). |
+| `cpu.fan` | % (int) | `pwm` of the hwmon `chip` given by `cpu_fan` in the host config, × 100 / 255. With no config it is `null`: which header is the CPU fan depends on the board. The owner's config is `nct6799` `pwm2`; pwm1 shows a false ~67 % (see `cpu.sh`). |
+| `gpu.*` | | Since 0.3.5-rc3 the GPU is auto-detected, or set by `[gpu]` in the config. The order is: an `amdgpu` with a fan (`pwm1` or `fan1_input`, i.e. discrete); NVIDIA through NVML (`libnvidia-ml.so.1`, ctypes); the `amdgpu` with the most VRAM (an APU); Intel `i915`/`xe`. With no GPU, every field is `null`. |
+| `gpu.load` | % | amdgpu `device/gpu_busy_percent`; NVML utilisation; `null` on Intel |
+| `gpu.edge` / `gpu.hot` / `gpu.mem` | °C | amdgpu: the temps labelled `edge` / `junction` / `mem`. NVML: the GPU temperature as `edge` (`hot` and `mem` are `null`). Intel: `pkg` / – / `vram`. The panel's GPU gauge shows `hot`, or `edge` when `hot` is `null` (0.3.5-rc3). |
+| `gpu.fan` | % | amdgpu `pwm1 * 100 / pwm1_max`; NVML fan speed; `null` on Intel |
+| `gpu.pw` / `gpu.pcap` | W (int) | amdgpu `power1_average` (or `power1_input`) / `power1_cap`; NVML power usage / enforced limit; Intel `power1_input` or the `energy1_input` rate / `power1_max` |
+| `gpu.sclk` / `gpu.mclk` | MHz (int) | amdgpu the freqs labelled `sclk` / `mclk`; NVML graphics / memory clock; Intel the GT clock / `null` |
+| `gpu.vram` / `gpu.vramt` | GiB (1 decimal / int) | amdgpu `device/mem_info_vram_used` / `_total`; NVML memory info; `null` on Intel |
 | `net.rx` / `net.tx` | bytes/s | `/proc/net/dev` deltas for the default-route interface (`/proc/net/route`, destination `00000000`). Falls back to the sum of all non-`lo` interfaces. |
-| `ram.used` / `ram.total` | GiB (1 decimal / int) | `/proc/meminfo` MemTotal − MemAvailable |
+| `ram.used` / `ram.total` | GiB (1 decimal) | Since 0.3.5-rc3 as htop 3.x's memory meter (`linux/LinuxMachine.c`): used = MemTotal − MemFree − Cached − SReclaimable − Buffers, less zswap's compressed pages. (Before: MemTotal − MemAvailable, total as an int.) |
+| `ram.buf` / `ram.shr` / `ram.cache` / `ram.cmp` / `ram.avail` | GiB (1 decimal) | 0.3.5-rc3, as htop: Buffers; Shmem; Cached + SReclaimable − Shmem; zswap's compressed size (`Zswap`, only when zswap holds pages); MemAvailable. The panel's RAM bar is used / compressed / shared / buffers / cache, light to dark grey. |
+| `ram.swap` / `ram.swapt` | GiB (1 decimal) | 0.3.5-rc3, as htop's swap meter: SwapTotal − SwapFree − SwapCached, less zswap's original size (`Zswapped`); SwapTotal. The panel shows a swap row only when `swapt` > 0. |
 | `ram.pct` | % | used / total |
-| `ram.dimm` | list of °C | every hwmon named `spd5118`, `temp1_input` |
+| `ram.dimm` | list of °C | every hwmon named `spd5118` (DDR5) or `jc42` (DDR4), `temp1_input` |
 | `disk[]` | | `/proc/diskstats` devices matching `nvme\d+n\d+` or `sd[a-z]`, sorted by name. `n` = short name (`nvme0n1` → `n0`). `t` = temperature in °C. NVMe uses "Composite". SATA uses the `drivetemp` kernel module (`/sys/block/sdX/device/hwmon/*/temp1_input`): SSDs are read every 10 s, while spinning HDDs are read only while they had I/O in the last 60 s (plus once at start), so the panel never keeps them from spinning down. In between, the last value is repeated. It's `null` without drivetemp. `r`/`w` = bytes/s since the last sample. `u` = `1` when the drive is attached over USB (an external drive, detected by `/usb` in the `/sys/block/<dev>` path). It's absent for internal drives. |
 
 Any value the PC can't read is `null`, and the panel shows `--`. The panel must accept missing keys and extra keys.
 
 ## Screens
 
+**Top bar (0.3.5-rc3):** one status strip above every tile except the clock: the time, then (right-aligned, each
+slot showing only when it applies) the network rates or the "no PC data" pill, the link dot, the date and the
+mic-muted badge. It fades with the swipe toward the clock; the mic badge stays on the clock tile too.
+
 The panel swipes left and right across 5 tiles and boots on the clock (see "Tile order (since 0.3.5)" below for the order):
 - **Settings (0.3.5+):** brightness, the "Bomb timer", "Back to clock" and "Sleep with PC" switches, and a read-only info card (firmware, uptime, internal RAM free, PC link, last reset). Stored in the panel's NVS; the host has no part in it.
-- **Controls:** the audio output switch and the SoloCast mic mute, fed by `X`.
+- **Controls:** the audio output switch and the mic mute, fed by `X`.
 - **Clock:** a big 7-segment HH:MM with a blinking colon and the date row (**DD.MM.YYYY**, dot separators); no seconds since 0.3.0. At the bottom there's a media bar with cover art, title, artist, progress, and prev / play-pause / next buttons. It's hidden when `M{}` arrives, and the clock then centres on the tile.
 - **Stats:** a small clock and the date (**DD.MM.YYYY**, e.g. `Fri 13.11.2026`), network rates, plus the stats from `S`.
 - **Weather:** current conditions, 6 hourly slots and 5 days, fed by `W`.
 
 ## Panel behaviour on link loss
 
-If no valid `S` arrives for 5 s, the stats tile greys out its values and shows a small "no PC data" note. The clock keeps running from the last `T`. Until the first `T` after boot, the clock runs from build time and shows a small grey dot in the clock tile's top-left corner, the same meaning as the spike's red square.
+If no valid `S` arrives for 5 s, the stats tile greys out its values and the top bar shows the "no PC data" pill in place of the rates. The clock keeps running from the last `T`. Until the first `T` after boot, the clock runs from build time and shows a small grey dot in the clock tile's top-left corner, the same meaning as the spike's red square.
 
 ## Backlight
 
@@ -163,30 +170,29 @@ The brightness is set on the panel only, with the slider on the settings tile (t
 ## The `X` JSON (audio controls)
 
 ```json
-{"out":0,"outs":["FiiO K5 Pro","Onboard"],"icons":["headphones","speaker"],"mic":1}
+{"out":0,"outs":["FiiO K5 Pro","Onboard"],"icons":["headphones","speaker"],"mic":1,"micname":"HyperX SoloCast"}
 ```
 
 | Field | Meaning |
 |---|---|
-| `out` | Index into `outs` of the current default sink, or `null` if the default sink is none of them (e.g. HDMI). |
-| `outs` / `icons` | Labels and icon names (`headphones`, `speaker`) of the outputs that `CMD out` cycles through, in order. |
-| `mic` | `1` = the SoloCast hardware source is muted, `0` = live, `null` = SoloCast not found (unplugged). |
+| `out` | Index into `outs` of the current default sink, or `null` if the default sink is none of them (a virtual sink, say). |
+| `outs` / `icons` | Labels and icon names of the outputs present now, in tap order: at most 8, each label at most 31 bytes (UTF-8, cut on a character boundary), so the line stays far under 1023 bytes. Icons: `headphones`, `speaker`, `hdmi` (a monitor), `bluetooth` (0.3.5-rc3; older panels show headphones for the last two). The panel shows a chip per output for 2-4, the current one and "+N" for more, and no chips for one. |
+| `mic` | `1` = the mic's hardware source is muted, `0` = live, `null` = not found (unplugged). |
+| `micname` | Since 0.3.5-rc3: the mic's label (at most 31 bytes). The panel shows it on the chip, falls back to "Microphone" without one, and with `mic` null shows "No microphone" (plus "<micname> unplugged" when a configured mic is missing). |
 
-**Host config** (constants at the top of `esp32dash.py`):
+**Which devices** (since 0.3.5-rc3; pactl only, PipeWire's pipewire-pulse or plain PulseAudio):
+- **Without config:**
+  - outputs are the hardware sinks present now (`alsa_output.*`; Bluetooth `bluez_output.*` or `bluez_sink.*`), labelled with their description; monitors and virtual sinks (EasyEffects, filter and null sinks) never count. The icon is `bluetooth` for Bluetooth, `hdmi` for an HDMI/DisplayPort sink, `headphones` for a `device.form_factor` of headphone or headset, else `speaker`. They come and go live (`pactl subscribe`).
+  - the mic is the first hardware input (`alsa_input.*`, then Bluetooth), labelled with its description.
+- **With `[audio]` in `~/.config/esp32dash/config.toml`** (`esp32dash.py --setup` writes it): `outputs = [{match, label, icon}]` picks, orders and renames them (`match` is a substring of the sink name; only the ones present are sent), `mic = {match, label}` picks the mic, `mic = false` means none.
 
-| Output | Matched by | Shown as |
-|---|---|---|
-| Output 1 | sink name containing `FiiO_K5_Pro` | `FiiO K5 Pro`, headphones icon |
-| Output 2 | sink name containing `pci-0000_0f_00.6.analog-stereo` (Ryzen HD Audio, the motherboard jack) | `Onboard`, speaker icon |
-| Mic | source name containing `HyperX_SoloCast` | the hardware source |
+The mic is always a hardware source, never a virtual default such as `easyeffects_source`: muting the hardware source also silences what EasyEffects passes on.
 
-The mic source is the hardware one, NOT the default source: the default is `easyeffects_source`. Muting the hardware source also silences what EasyEffects passes on.
-
-`CMD out` runs `pactl set-default-sink <next>`. WirePlumber moves streams that follow the default.
+`CMD out` runs `pactl set-default-sink <next>`; `CMD out <i>` (0.3.5-rc3, a tap on a chip) sets the `i`-th of `outs`. PipeWire's WirePlumber (or PulseAudio) moves the streams that follow the default.
 
 ## The `W` JSON (weather)
 
-The source is open-meteo (free, no key), metric units, for the location configured in `esp32dash.py`.
+The source is open-meteo (free, no key), metric units, for the place in the host config's `[weather]` (`name`, `lat`, `lon`, `tz`; `esp32dash.py --setup` searches it by city name). Without `[weather]` the host sends no `W` and the weather tile keeps its placeholder; there is no IP geolocation.
 
 ```json
 {"t":7,"fl":4,"c":3,"d":1,"h":81,"w":14,"p":0.2,"sr":"07:02","ss":"15:52",
@@ -225,7 +231,7 @@ Swiping goes left and right across 5 tiles. The panel **boots on the clock** (in
 | Index | Tile |
 |---|---|
 | 0 | **Settings:** brightness, "Bomb timer", "Back to clock" (after 1 min without touch on another tile, slide to the clock; off by default), "Sleep with PC" (on by default), info. |
-| 1 | **Controls:** two big buttons. The output switch shows the current output's icon and label; tap it to go to the next. The SoloCast mic button is red with microphone-off F036D when muted, and microphone F036C when live. |
+| 1 | **Controls:** two big buttons. The output switch shows the current output's icon and label; tap it to go to the next. The mic button is red with microphone-off F036D when muted, and microphone F036C when live. |
 | 2 | **Clock** with the media bar. |
 | 3 | **Stats.** |
 | 4 | **Weather.** |

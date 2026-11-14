@@ -3,7 +3,7 @@
  *   T<secs>   set local wall-clock time        -> OK time <secs>
  *   S<json>   stats snapshot (<= 1023 bytes)   -> no reply on success
  *   M<json>   now playing (<= 1023 bytes)      -> no reply on success
- *   X<json>   audio output + SoloCast mute     -> no reply on success
+ *   X<json>   audio output + mic mute          -> no reply on success
  *   W<json>   weather (<= 1023 bytes)          -> no reply on success
  *   AB/AD/AE  cover art transfer (RGB565, base64, CRC-32) -> `ERR art` only on failure
  *   B planted <ms> <total_ms> <margin_ms> <0|1> / B clear <result>   the CS2 bomb overlay (ui_bomb.c); `ERR bomb` if malformed
@@ -180,6 +180,12 @@ static bool parse_stats(const char *json, size_t len, stats_t *s)
     s->ram_used = num(ram, "used");
     s->ram_total = num(ram, "total");
     s->ram_pct = num(ram, "pct");
+    s->ram_buf = num(ram, "buf");
+    s->ram_shared = num(ram, "shr");
+    s->ram_cache = num(ram, "cache");
+    s->ram_cmp = num(ram, "cmp");
+    s->swap_used = num(ram, "swap");
+    s->swap_total = num(ram, "swapt");
     s->dimm_n = 0;
     const cJSON *dimm = cJSON_GetObjectItemCaseSensitive(ram, "dimm");
     if (cJSON_IsArray(dimm)) {
@@ -262,7 +268,9 @@ static bool parse_audio(const char *json, size_t len, audio_t *a)
             copy_str(it, a->outs[a->outs_n].name, sizeof(a->outs[0].name));
             if (a->outs[a->outs_n].name[0] == '\0') strcpy(a->outs[a->outs_n].name, "?");
             const cJSON *icon = cJSON_IsArray(icons) ? cJSON_GetArrayItem(icons, a->outs_n) : NULL;
-            a->outs[a->outs_n].speaker = cJSON_IsString(icon) && strcmp(icon->valuestring, "speaker") == 0;
+            const char *ic = cJSON_IsString(icon) ? icon->valuestring : "";
+            a->outs[a->outs_n].icon = strcmp(ic, "speaker") == 0 ? OUT_SPEAKER : strcmp(ic, "hdmi") == 0 ? OUT_HDMI
+                                      : strcmp(ic, "bluetooth") == 0 ? OUT_BLUETOOTH : OUT_HEADPHONES;
             a->outs_n++;
         }
     }
@@ -270,6 +278,7 @@ static bool parse_audio(const char *json, size_t len, audio_t *a)
     if (a->out < 0 || a->out >= a->outs_n) a->out = -1;
     int mic = num_int(cJSON_GetObjectItemCaseSensitive(root, "mic"), -1);
     a->mic = mic == 0 || mic == 1 ? mic : -1;
+    str(root, "micname", a->mic_name, sizeof(a->mic_name));
     cJSON_Delete(root);
     return true;
 }
