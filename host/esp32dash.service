@@ -1,0 +1,16 @@
+# systemd user unit: feeds the ESP32 dashboard panel over USB serial.
+# It holds the serial port open, so STOP IT before flashing the board:
+#   systemctl --user stop esp32dash
+[Unit]
+Description=ESP32 dashboard panel feeder (PC stats and time over USB serial)
+
+[Service]
+# Not pinned to a port: it tries every /dev/serial/by-path/*-port0 CH340 and feeds only a board that says
+# READY dash. The bedside clock (READY room) gets opened once per plug-in, never written to, and left alone
+# until it is unplugged. --no-reset: a silent board is never reset (the desk, 0.3.2+, repeats READY on its own).
+ExecStart=/usr/bin/python3 %h/projects/esp32-dashboard/host/esp32dash.py --no-reset
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

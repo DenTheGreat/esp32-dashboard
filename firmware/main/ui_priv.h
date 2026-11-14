@@ -1,0 +1,127 @@
+/* Shared between the ui*.c files: palette, fonts, icons and small widget helpers. */
+#pragma once
+
+#include <time.h>
+#include "lvgl.h"
+#include "dash.h"
+
+/* Palette (0.2.2): neutral grayscale, every value a multiple of 8 so R5/G6/B5 stay exactly neutral
+ * in RGB565. Colour is reserved for temperature values on the stats tile (T_*), per the owner. */
+#define C_BG 0x000000
+#define C_CARD 0x181818
+#define C_BORDER 0x282828
+#define C_TRACK 0x282828
+#define C_CHIP 0x202020
+#define C_CHIP_PRESSED 0x383838
+#define C_LABEL 0x888888
+#define C_LABEL_HEX "888888" /* the same, for label recolour strings */
+#define C_DIM 0x585858
+#define C_SOFT 0xd0d0d0
+#define C_WHITE 0xffffff
+#define C_ACCENT 0xe8e8e8  /* arcs, link dot, active page dot, icons */
+#define C_ACCENT2 0xc0c0c0 /* RAM bar, DIMM and mem chips */
+#define C_ARTIST 0xa0a0a0
+#define C_DOT_OFF 0x383838
+#define C_SEG_ON 0xf0f0f0  /* lit 7-segment */
+#define C_SEG_OFF 0x303030 /* unlit 7-segment: dim but visible ("half-lit") */
+/* Temperature scale, the only colour in the UI. */
+#define T_COOL 0x99ffdd
+#define T_WARM 0xffcc66
+#define T_HOT 0xff6666
+
+LV_FONT_DECLARE(font_dig36);
+LV_FONT_DECLARE(font_dig56);
+LV_FONT_DECLARE(font_dig96);
+LV_FONT_DECLARE(font_time150);
+LV_FONT_DECLARE(font_inter28);
+LV_FONT_DECLARE(font_icon18);
+LV_FONT_DECLARE(font_icon28);
+LV_FONT_DECLARE(font_icon36);
+LV_FONT_DECLARE(font_icon56);
+LV_FONT_DECLARE(font_icon64);
+LV_FONT_DECLARE(font_noto16);
+LV_FONT_DECLARE(font_noto22);
+
+/* Material Design Icons from JetBrainsMono Nerd Font (UTF-8 of U+Fxxxx). */
+#define ICON_CPU "\xF3\xB0\xBB\xA0"        /* U+F0EE0 cpu_64_bit */
+#define ICON_GPU "\xF3\xB0\xA2\xAE"        /* U+F08AE expansion_card */
+#define ICON_RAM "\xF3\xB0\x8D\x9B"        /* U+F035B memory */
+#define ICON_DISK "\xF3\xB0\x8B\x8A"       /* U+F02CA harddisk */
+#define ICON_USB "\xF3\xB1\x8A\x9E"        /* U+F129E usb_flash_drive */
+#define ICON_FAN "\xF3\xB0\x88\x90"        /* U+F0210 fan */
+#define ICON_SUN "\xF3\xB0\x96\xA8"        /* U+F05A8 white_balance_sunny */
+#define ICON_DOWN "\xF3\xB1\xA6\xB3"       /* U+F19B3 arrow_down_thin */
+#define ICON_UP "\xF3\xB1\xA6\xB2"         /* U+F19B2 arrow_up_thin */
+#define ICON_LINK_LOST "\xF3\xB0\x8C\x99"  /* U+F0319 lan_disconnect */
+#define ICON_MUSIC "\xF3\xB0\x8E\x87"      /* U+F0387 music_note */
+#define ICON_PREV "\xF3\xB0\x92\xAE"       /* U+F04AE skip_previous */
+#define ICON_PLAY "\xF3\xB0\x90\x8A"       /* U+F040A play */
+#define ICON_PAUSE "\xF3\xB0\x8F\xA4"      /* U+F03E4 pause */
+#define ICON_NEXT "\xF3\xB0\x92\xAD"       /* U+F04AD skip_next */
+#define ICON_HEADPHONES "\xF3\xB0\x8B\x8B" /* U+F02CB headphones */
+#define ICON_SPEAKER "\xF3\xB0\x93\x83"    /* U+F04C3 speaker */
+#define ICON_MIC "\xF3\xB0\x8D\xAC"        /* U+F036C microphone */
+#define ICON_MIC_OFF "\xF3\xB0\x8D\xAD"    /* U+F036D microphone_off */
+#define ICON_NET_DOWN "\xF3\xB0\x9B\xB4"   /* U+F06F4 download_network */
+#define ICON_NET_UP "\xF3\xB0\x9B\xB6"     /* U+F06F6 upload_network */
+#define ICON_THERMO "\xF3\xB0\x94\x8F"     /* U+F050F thermometer */
+#define ICON_HUMIDITY "\xF3\xB0\x96\x8E"   /* U+F058E water_percent */
+#define ICON_WIND "\xF3\xB0\x96\x9D"       /* U+F059D weather_windy */
+#define ICON_UMBRELLA "\xF3\xB0\x95\x8A"   /* U+F054A umbrella */
+#define ICON_SUNRISE "\xF3\xB0\x96\x9C"    /* U+F059C weather_sunset_up */
+#define ICON_SUNSET "\xF3\xB0\x96\x9B"     /* U+F059B weather_sunset_down */
+/* Weather (font_icon18/28/36/64), picked by WMO code in ui_weather.c. */
+#define ICON_WX_SUNNY "\xF3\xB0\x96\x99"           /* U+F0599 */
+#define ICON_WX_NIGHT "\xF3\xB0\x96\x94"           /* U+F0594 */
+#define ICON_WX_PARTLY "\xF3\xB0\x96\x95"          /* U+F0595 */
+#define ICON_WX_PARTLY_NIGHT "\xF3\xB0\xBC\xB1"    /* U+F0F31 */
+#define ICON_WX_CLOUDY "\xF3\xB0\x96\x90"          /* U+F0590 */
+#define ICON_WX_FOG "\xF3\xB0\x96\x91"             /* U+F0591 */
+#define ICON_WX_RAINY "\xF3\xB0\x96\x97"           /* U+F0597 */
+#define ICON_WX_POURING "\xF3\xB0\x96\x96"         /* U+F0596 */
+#define ICON_WX_SNOWY "\xF3\xB0\x96\x98"           /* U+F0598 */
+#define ICON_WX_LIGHTNING "\xF3\xB0\x96\x93"       /* U+F0593 */
+#define ICON_WX_LIGHTNING_RAINY "\xF3\xB0\x99\xBE" /* U+F067E */
+
+#define DEG "\xC2\xB0"
+
+/* ui.c helpers */
+lv_obj_t *ui_box(lv_obj_t *parent, int x, int y, int w, int h);
+lv_obj_t *ui_card(lv_obj_t *parent, int x, int y, int w, int h);
+lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *font, uint32_t color, const char *text);
+lv_obj_t *ui_row(lv_obj_t *parent, int gap);
+void ui_set_text(lv_obj_t *label, const char *text);
+void ui_set_color(lv_obj_t *label, lv_color_t color);
+lv_color_t ui_temp_color(float celsius);
+lv_color_t ui_load_color(int pct);
+void ui_anim_value(void *var, int32_t from, int32_t to, lv_anim_exec_xcb_t exec);
+void ui_bar_glide(lv_obj_t *bar, int32_t target);
+lv_obj_t *ui_bar(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color);
+void ui_mic_badge(bool muted);
+
+/* Per-tile builders and per-second ticks. */
+void clock_tile_build(lv_obj_t *tile);
+void clock_tile_tick(const struct tm *tm);
+void clock_tile_synced(void);
+void clock_tile_media(const media_t *m);
+bool clock_tile_art(const char *id, int w, int h, const uint8_t *rgb565);
+
+void stats_tile_build(lv_obj_t *tile);
+void stats_tile_tick(const struct tm *tm);
+void stats_tile_show(const stats_t *s);
+void stats_tile_stale(bool stale);
+void stats_tile_badge(bool shown);
+
+void settings_tile_build(lv_obj_t *tile);
+void settings_tile_info(void); /* refresh the info card (ui.c: every 2 s while the tile is active) */
+
+void controls_tile_build(lv_obj_t *tile);
+void controls_tile_show(const audio_t *a);
+
+void weather_tile_build(lv_obj_t *tile);
+
+void bomb_build(lv_obj_t *scr); /* the CS2 bomb overlay (ui_bomb.c), above everything */
+bool ui_bomb_showing(void);
+void ui_bomb_setting_changed(void); /* SET_BOMB changed: hide now, or show a live countdown */
+void weather_tile_show(const weather_t *w);
+
