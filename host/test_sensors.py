@@ -313,28 +313,28 @@ def fake_pactl(state):
     return pactl
 
 
-OWNER_SINKS = [{"name": "easyeffects_sink", "description": "Easy Effects Sink"},
+EXAMPLE_SINKS = [{"name": "easyeffects_sink", "description": "Easy Effects Sink"},
                {"name": "alsa_output.pci-0000_03_00.1.hdmi-stereo-extra2",
                 "description": "Navi 48 HDMI/DP Audio Controller Digital Stereo (HDMI 3) [VG27AQM5A]"},
                {"name": "alsa_output.usb-GuangZhou_FiiO_Electronics_Co._Ltd_FiiO_K5_Pro-00.analog-stereo",
                 "description": "FiiO K5 Pro Analog Stereo"},
                {"name": "alsa_output.pci-0000_0f_00.6.analog-stereo", "description": "Ryzen HD Audio Controller Analog Stereo"}]
-OWNER_SOURCES = [{"name": "easyeffects_sink.monitor"}, {"name": "easyeffects_source"},
+EXAMPLE_SOURCES = [{"name": "easyeffects_sink.monitor"}, {"name": "easyeffects_source"},
                  {"name": "alsa_input.usb-HP__Inc_HyperX_SoloCast_2_0000000000-00.analog-stereo",
                   "description": "HyperX SoloCast 2 Analog Stereo"}]
-OWNER_CFG = {"audio": {"outputs": [{"match": "FiiO_K5_Pro", "label": "FiiO K5 Pro", "icon": "headphones"},
+EXAMPLE_CFG = {"audio": {"outputs": [{"match": "FiiO_K5_Pro", "label": "FiiO K5 Pro", "icon": "headphones"},
                                    {"match": "pci-0000_0f_00.6.analog-stereo", "label": "Onboard", "icon": "speaker"}],
                        "mic": {"match": "HyperX_SoloCast", "label": "HyperX SoloCast"}}}
-st = {"calls": [], "sinks": OWNER_SINKS, "sources": OWNER_SOURCES, "muted": [OWNER_SOURCES[2]["name"]],
-      "default": OWNER_SINKS[2]["name"]}
+st = {"calls": [], "sinks": EXAMPLE_SINKS, "sources": EXAMPLE_SOURCES, "muted": [EXAMPLE_SOURCES[2]["name"]],
+      "default": EXAMPLE_SINKS[2]["name"]}
 dash.Audio._pactl = staticmethod(fake_pactl(st))
-a = dash.Audio(config=OWNER_CFG)
+a = dash.Audio(config=EXAMPLE_CFG)
 x = a._state()
 check("a typical set, plus the mic's name", x == {"out": 0, "outs": ["FiiO K5 Pro", "Onboard"],
       "icons": ["headphones", "speaker"], "mic": 1, "micname": "HyperX SoloCast"}, x)
 a.command("mic")
 check("mute toggles the SoloCast, never easyeffects_source",
-      st["calls"][-1] == ("set-source-mute", OWNER_SOURCES[2]["name"], "toggle"))
+      st["calls"][-1] == ("set-source-mute", EXAMPLE_SOURCES[2]["name"], "toggle"))
 x = dash.Audio(config={})._state()
 check("a PC with no config: the 3 hardware outputs, HDMI icon for the monitor, EasyEffects skipped",
       x["outs"] == ["Navi 48 HDMI/DP Audio Contro", "FiiO K5 Pro Analog Stereo", "Ryzen HD Audio Controller Ana"][:0]
