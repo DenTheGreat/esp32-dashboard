@@ -1,50 +1,20 @@
-# Secrets and personal backups: never commit
-.iot-wifi-password
-router-backup/
-
-# Flash dumps and app images (stock dumps may hold old Wi-Fi settings), vendor material, archives
-backup/
-vendor-pkg/
-docs/vendor/
-.handoff.tgz
-case.zip
-
 # ESP-IDF build output and downloaded components
 build/
 build-*/
 managed_components/
 sdkconfig.old
+.cache/
 
-# Host renderer / soak binaries and renders
+# Simulator, soak model and renders
 tools/sim/out/
-tools/sim-bedside/out/
+tools/sim/obj/
+tools/sim/obj32/
 tools/sim/sim2
 tools/sim/sim2_slide
 tools/sim/soak
-tools/sim-bedside/sim
 *.o
 *.rgb565
 
 # Python and tooling
 __pycache__/
 *.pyc
-.omc/
-tools/sim-bedside/sim_bedside
-tools/sim-bedside/test_hub_parse
-tools/sim-bedside/test_net
-tools/sim-bedside/test_touch
-tools/sim-bedside/test_touch_diag
-
-# Local only, not part of the dashboard repo
-CLAUDE.md
-bedside/
-hub/
-case/
-spike-clock/
-findings/
-tools/re/
-tools/sim-bedside/
-tools/provision.py
-tools/sim/obj/
-radio/
-tools/sim-radio/

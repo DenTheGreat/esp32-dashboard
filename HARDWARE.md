@@ -26,7 +26,7 @@ Extracted from a dump of the stock firmware (the full 16 MB flash, not in this r
 | R0..R4 | 11, 12, 13, 14, 0 |
 | `data_gpio_nums[0..15]` | 4, 5, 6, 7, 15, 8, 20, 3, 46, 9, 10, 11, 12, 13, 14, 0 |
 
-> **Colour mode (2026-11-13):** the stock-dump init table lacks **COLMOD `0x3A 0x60` (18-bit RGB666)**. Without it the panel stays in its 24-bit default and misreads the colour lines: dark greys show purple, mid greys orange, and text edges fringe. The vendor's own driver (`Arduino_GFX` `st7701_type1_init_operations` in the vendor zip) is identical to our table plus `3A 60`, with the pin order shown above. A detour that bit-reversed or rotated the pin order was wrong. Always check the vendor demo code first.
+> **Colour mode:** the stock-dump init table lacks **COLMOD `0x3A 0x60` (18-bit RGB666)**. Without it the panel stays in its 24-bit default and misreads the colour lines: dark greys show purple, mid greys orange, and text edges fringe. The vendor's own driver (`Arduino_GFX` `st7701_type1_init_operations` in the vendor zip) is identical to our table plus `3A 60`, with the pin order shown above. Bit-reversing or rotating the pin order does not help. Check the vendor demo code first when a display symptom is unexplained.
 
 RGB timing: pclk 16 MHz, h_res 480, v_res 480, hsync pulse 10 / back porch 10 / front porch 20, vsync pulse 10 / back porch 10 / front porch 10. 16-bit data width, 16 bpp, 1 framebuffer in PSRAM, bounce buffer 4800 px (480 x 10), PSRAM align 64.
 
@@ -87,7 +87,7 @@ The `0xCD` data byte lives in `.bss` in the stock image (zero-valued compound li
 
 ## Backlight
 
-GPIO 38, LEDC PWM, 10-bit duty. The stock firmware used 5 kHz, which makes the boost driver U5 (L1 + MLCCs) whine audibly, so our firmware uses 25 kHz, above hearing (`firmware/main/backlight.c`, since 0.3.2). Tested on a second unit on 13.11.2026 by ear and eye: no whine, and the low end is fine down to 5 %.
+GPIO 38, LEDC PWM, 10-bit duty. The stock firmware used 5 kHz, which makes the boost driver U5 (L1 + MLCCs) whine audibly, so our firmware uses 25 kHz, above hearing (`firmware/main/backlight.c`). Checked by ear and eye: no whine, and the low end is fine down to 5 %.
 
 ## Stock flash layout
 
@@ -141,9 +141,9 @@ The xlsx labels IO41 as "TF(D1)", but the schematic shows DAT0, so the schematic
 | 2 | R26 → relay2 (H1-5) | R22 → LRCLK |
 | 1 | R27 → relay3 (H1-7) | R23 → BCLK |
 
-NS4168 CTRL is pulled to VOUT-BAT through R24 (1 MΩ), so the amp is always enabled. The stock firmware toggles GPIO40/2/1 as relays, which suggested the relay position, and the vendor note says audio needs R25-R27 moved to R21-R23, so the boards most likely ship in the **relay position**. The 2.55 V DC measured on each P7 pin (16.11.2026) is only the amp's idle bias and proves nothing about I2S; on 18.11.2026 a working speaker on P7 stayed silent with the radio playing. Not yet measured: H1 pins 3/5/7 (~1.6 V DC with I2S running = relay position). **Bedside unit modded to the audio position on 21.11.2026** (sound confirmed); H1 pins 3/5/7 are no longer connected to the GPIOs on that unit.
+NS4168 CTRL is pulled to VOUT-BAT through R24 (1 MΩ), so the amp is always enabled. The stock firmware toggles GPIO40/2/1 as relays, which suggested the relay position, and the vendor note says audio needs R25-R27 moved to R21-R23, so the boards most likely ship in the **relay position**. The ~2.55 V DC on each P7 pin is only the amp's idle bias and proves nothing about I2S: with the board in the relay position a speaker on P7 stays silent even while I2S data is being sent. To check which position a board is in, measure H1 pins 3/5/7 with I2S running (~1.6 V DC = relay position). Moving the three 0 ohm resistors to the audio position makes the speaker work; H1 pins 3/5/7 are then no longer connected to the GPIOs.
 
-**Where they are:** a 3x2 grid on the board side with the ESP32 module, between the CH340C (above) and the NS4168 (below), next to the module's antenna cable. Left column fitted 0 ohm R26/R27/R25 (top to bottom), right column the empty pads R22/R23/R21, same rows. Size about 0805 (2 mm long, judged against the CH340C 1.27 mm pin pitch). Annotated photo: `findings/4848s040-audio-resistors.jpg`, from michiel.vanderwulp.be/domotica/Modules/SmartDisplay-ESP32-S3-4.0inch/ (P4130057.JPG).
+**Where they are:** a 3x2 grid on the board side with the ESP32 module, between the CH340C (above) and the NS4168 (below), next to the module's antenna cable. Left column fitted 0 ohm R26/R27/R25 (top to bottom), right column the empty pads R22/R23/R21, same rows. Size about 0805 (2 mm long, judged against the CH340C 1.27 mm pin pitch). An annotated photo is at michiel.vanderwulp.be/domotica/Modules/SmartDisplay-ESP32-S3-4.0inch/ (P4130057.JPG).
 
 ### Touch and LCD reset
 

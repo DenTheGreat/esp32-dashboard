@@ -2,11 +2,21 @@
 
 A Guition ESP32-4848S040 (a 4" 480x480 touch panel with an ESP32-S3) as a dashboard for a Linux PC, fed over USB
 serial. It shows a clock with what is playing, CPU/GPU/RAM/disk stats, weather, audio output and mic controls, and a
-gaming tab: the CS2 bomb timer, or Dota 2's map timers, Roshan, your hero and match stats.
+gaming tab: the CS2 bomb timer, or Dota 2's map timers, Roshan and match stats.
+
+| | | |
+|---|---|---|
+| ![Clock](docs/img/clock.png) | ![Stats](docs/img/stats.png) | ![Weather](docs/img/weather.png) |
+| Clock | CPU, GPU, RAM and disk stats | Weather |
+| ![Controls](docs/img/controls.png) | ![Dota 2](docs/img/gaming-dota.png) | ![Bomb timer](docs/img/gaming-bomb.png) |
+| Audio output and mic controls | Gaming tab: Dota 2 map timers | Gaming tab: CS2 bomb timer |
+
+The pictures are simulator renders of the real firmware UI with the simulator's fixture data (see "Tests"), not photos.
 
 - `firmware/`: the panel (ESP-IDF 5.5, LVGL 9).
 - `host/esp32dash.py`: the PC side, a systemd user service.
 - `PROTOCOL.md`: the serial protocol. `HARDWARE.md`: the board (pins, panel init, backlight).
+- `CHANGELOG.md`: what changed between versions. `LICENSE`: MIT. Third-party fonts and their licences: see "Licence and third-party fonts" at the end.
 
 ## 1. Hardware and flashing
 
@@ -40,21 +50,35 @@ systemctl --user start esp32dash
 ```
 
 Navigation is a build option. The default, **menu**, opens a page picker with a swipe up and switches pages with an
-instant cut on a left/right swipe. **Slide** makes the pages follow the finger, with page dots at the bottom. To pick,
-run `idf.py menuconfig` -> Dashboard -> Navigation before `idf.py build`, or put `CONFIG_DASH_NAV_SLIDE=y` in
-`firmware/sdkconfig.defaults` (it is commented out there) and delete `firmware/sdkconfig` so it is regenerated.
+instant cut on a left/right swipe; it has no page dots and no sliding. **Slide** makes the pages follow the finger and
+snap, with page dots at the bottom. To pick, either run `idf.py menuconfig` -> Dashboard -> Navigation before
+`idf.py build` (this changes the tracked `firmware/sdkconfig`; `git restore firmware/sdkconfig` undoes it), or leave
+the tracked file alone and build the slide variant in its own directory, with its own generated sdkconfig:
+
+```sh
+mkdir -p build-slide && echo CONFIG_DASH_NAV_SLIDE=y > build-slide/slide.defaults
+idf.py -B build-slide -D SDKCONFIG=build-slide/sdkconfig \
+    -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;build-slide/slide.defaults" build
+idf.py -B build-slide -p /dev/ttyUSB0 -b 921600 app-flash
+```
+
+(`build-slide/` is ignored by git. Defaults files are applied in order, so the second one wins.) The same line can be
+uncommented in `firmware/sdkconfig.defaults`, but that file only takes effect when there is no `sdkconfig` yet.
 
 To go back to the stock firmware: `esptool.py -p /dev/ttyUSB0 -b 230400 write_flash 0 stock-16MB.bin`.
 
 ## 2. Install the host daemon
 
 Requirements: Python 3.11+, pyserial, and `pactl` (from PipeWire's pipewire-pulse or PulseAudio) for the audio
-controls. jeepney is optional: it adds what is playing (MPRIS) and the shutdown check for Sleep with PC (without
-it, a restart of the service also darkens the panel until the daemon is back, a few seconds later).
+controls. Optional:
+- jeepney adds what is playing (MPRIS) and the shutdown check for Sleep with PC (without it, a restart of the service
+  also darkens the panel until the daemon is back, a few seconds later);
+- Pillow converts cover art for the now-playing bar (without it there is no cover, only the music-note icon);
+- numpy and scipy enable the bomb timer's beep sync (section 7).
 
 ```sh
-sudo pacman -S python-pyserial python-jeepney        # Arch
-sudo apt install python3-serial python3-jeepney      # Debian, Ubuntu
+sudo pacman -S python-pyserial python-jeepney python-pillow        # Arch
+sudo apt install python3-serial python3-jeepney python3-pil        # Debian, Ubuntu
 ```
 
 Your user must be allowed to open the serial port: `ls -l /dev/ttyUSB0` shows the group, usually `uucp` (Arch) or
@@ -165,10 +189,10 @@ config. Without it the weather tile stays empty; there is no IP geolocation.
 
 ## 7. Gaming tab: CS2 and Dota 2
 
-The last tile (swipe left past the weather) is there only while CS2 or Dota 2 runs, with a 6th page dot. With "Game
-auto-switch" on (the default, on the settings tile) the panel slides there when CS2 starts, a Dota match begins or a
-bomb is planted; it stays at the end of a match, and slides back to where you were when the game closes, unless you
-swiped somewhere else in the meantime. Both games use Valve's official game state integration: the game posts its state
+The last tile (after the weather) is there only while CS2 or Dota 2 runs; until then the page picker's Gaming button
+is greyed out (with the slide build, the tab has no page dot either). With "Game auto-switch" on (the default, on the
+settings tile) the panel switches there when CS2 starts, a Dota match begins or a bomb is planted; it stays at the end
+of a match, and goes back to where you were when the game closes, unless you moved somewhere else in the meantime. Both games use Valve's official game state integration: the game posts its state
 to the daemon on `127.0.0.1:3911`. Nothing is injected into the game.
 
 During a match the tab shows: for CS2 the map, match clock, both sides' rounds and loss bonus, and your K/D/A, MVPs,
@@ -178,8 +202,7 @@ GPM/XPM and net worth. After a match, while the game sits in its menu, it shows 
 early shows as "Left"); the summaries are kept in `~/.local/state/esp32dash/last_match.json`.
 
 **CS2.** When a bomb is planted, the countdown with the defuse hints takes the tab. Copy the cfg into CS2's cfg folder
-and restart CS2 (it reads GSI configs at start; copy it again after an update of this repo: since 0.5.0 it also asks
-for your own player's state and match stats):
+and restart CS2 (it reads GSI configs at start; copy it again after an update of this repo whenever the cfg changed):
 
 ```sh
 cp host/gamestate_integration_esp32dash.cfg \
@@ -201,11 +224,15 @@ and in Steam: Dota 2 > Properties > General > Launch options, add `-gamestateint
 state integration can cost some frame rate; removing the launch option turns it off.
 
 `journalctl --user -u esp32dash | grep dota` shows `dota connected`, and once per match which fields the game sends.
-Roshan's kill and the Aegis pickup come as game events, which start the 8-11 min respawn window and the 5 min Aegis by
+Roshan's kill and the Aegis pickup come as game events, which start the respawn window and the Aegis timer by
 themselves; the "Killed" button on the Roshan row is a fallback ("Clear" undoes it).
 
-The rune, lotus, neutral item, Tormentor, Roshan and Aegis timings are in `host/dota_timers.toml`. Check them after a
-gameplay patch, edit, and `systemctl --user restart esp32dash`.
+The rune, lotus, neutral item, Tormentor, Roshan and Aegis timings are in `host/dota_timers.toml`. **The shipped file
+holds Turbo values** (Roshan back after 4:00-5:30, Aegis 4:00, lotus every 1:30, ...), because the game state does not
+say which mode is being played. For normal (All Pick) matches, swap in the All Pick value that each entry's comment
+lists: Roshan `min = 480` and `max = 660` (the 8-11 min window), `aegis = 300` (5 min), and the lotus,
+neutral item and Tormentor times as given in their comments. Check the timings after a gameplay patch too; after any
+edit, `systemctl --user restart esp32dash`.
 
 **Beep sync (optional, needs numpy and scipy).** A player's plant report arrives anywhere from 0.75 s before to
 0.7 s after the fuse really starts, so on its own the timer can be off by that much. The C4's beeps follow a fixed
@@ -231,10 +258,12 @@ explosion is heard.
 
 ## 7a. Connection health
 
-The top bar shows the median ping to 1.1.1.1 over the last 30 probes ("23 ms", "3% loss" under it while probes are
+The top bar shows the median ping to 1.1.1.1 (or `ping_target` from the config) over the last 30 probes ("23 ms", "3% loss" under it while probes are
 lost, "offline" after 5 lost in a row), amber over 80 ms or from 2 % loss, red over 150 ms, from 10 % or offline. The
 daemon sends an ICMP echo every second if `net.ipv4.ping_group_range` lets your user (most distributions do), else
-it times a TCP connect to 1.1.1.1:443 every 2 s. Nothing to configure; the journal says when it goes offline and back.
+it times a TCP connect to port 443 of the target every 2 s. The target defaults to 1.1.1.1; set `ping_target = "<IPv4
+address or name>"` in `~/.config/esp32dash/config.toml` to probe something else. The journal says when it goes offline
+and back.
 
 ## 8. Sleep with PC
 
@@ -272,10 +301,28 @@ ports, fake sysfs trees and fake `pactl`. One command runs it all, and exits non
 tools/test_all.sh
 ```
 
-The renders land in `tools/sim/out/` (PNG). The sim needs gcc, zlib and the LVGL sources that `idf.py build`
-downloads into `firmware/managed_components/`; the host tests need `/usr/bin/python3` with pyserial and jeepney.
+The renders land in `tools/sim/out/` (PNG); the pictures at the top of this file come from there. The sim needs gcc,
+zlib and the LVGL sources that `idf.py build` downloads into `firmware/managed_components/`; the host tests need a
+Python with pyserial and jeepney (`/usr/bin/python3` by default; `PY=/path/to/python tools/test_all.sh` to use another).
+The cover-art fixture for the sim (`tools/sim/art.rgb565`) is generated by the script when it is missing.
 `host/test_dota.py` tests the Dota side and the routing between the two games. `host/test_net.py` tests the
-connection health with fake sockets (it aborts before any packet could reach 1.1.1.1). `host/test_c4audio.py` tests the beep
+connection health with fake sockets (it aborts before any packet could reach the probe target). `host/test_c4audio.py` tests the beep
 sync. Its replay part also needs numpy, scipy, a CS2 install and your own
 recordings of CS2's audio stream with a `rounds.json` (in `~/.local/share/esp32dash/c4rec/`, or set `C4REC=<dir>`).
 Without them that part is skipped.
+
+## Licence and third-party fonts
+
+The code in this repository is under the MIT licence (`LICENSE`). The fonts below are not covered by it:
+
+| Font | Where | Licence |
+|---|---|---|
+| Inter and Inter Display | `tools/fonts/inter/` (sources), `firmware/main/fonts/font_time150.c`, `font_inter28.c`, `font_val28.c`, `font_num40.c` | SIL Open Font License 1.1, `tools/fonts/inter/LICENSE-Inter-OFL.txt` |
+| Noto Sans | `firmware/main/fonts/font_noto16.c`, `font_noto22.c` | SIL Open Font License 1.1 (Noto Sans is distributed under the OFL by its authors) |
+| JetBrains Mono Nerd Font, and the Material Design Icons glyphs it carries | `firmware/main/fonts/font_icon*.c`, `font_nav48.c` (icon glyphs only) | JetBrains Mono: OFL 1.1. Nerd Fonts patches the Material Design Icons in, which are Apache-2.0 |
+| Digital-7 (Mono) by Style-7 | `firmware/main/fonts/font_dig*.c` | Freeware by its author. Check its terms yourself before any commercial use; no licence text is included here |
+| Montserrat | built into LVGL | SIL Open Font License 1.1, see LVGL |
+
+The Nerd Font MDI glyphs are double-width in a monospaced font, so the `font_icon*` and `font_nav48` sources were
+adjusted after generation (each glyph's `adv_w` widened to its ink; the bitmaps are unchanged, see the comment at the
+top of each file). Regenerating them with `tools/fonts/ttf2lvgl.py` or `lv_font_conv` therefore needs that step again.
