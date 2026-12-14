@@ -2,16 +2,16 @@
  * UI shell: a six-tile tileview (settings, controls, clock, stats, weather, gaming; boots on the clock), the page
  * picker, the one-second tick and the shared widget helpers. Tiles live in ui_settings.c, ui_controls.c, ui_clock.c,
  * ui_stats.c, ui_weather.c and ui_gaming.c (with ui_bomb.c).
- * Navigation is a build-time choice (0.5.0-rc10, menuconfig "Dashboard" -> "Navigation"; NAV_SLIDE in ui_priv.h). Only
+ * Navigation is a build-time choice (menuconfig "Dashboard" -> "Navigation"; NAV_SLIDE in ui_priv.h). Only
  * the differences are under #if; every other line is shared.
- *   - Menu (CONFIG_DASH_NAV_MENU, the default; 0.5.0-rc9; no navigation animation, nothing at the bottom):
+ *   - Menu (CONFIG_DASH_NAV_MENU, the default; no navigation animation, nothing at the bottom):
  *       - a swipe up (bottom to top) opens the picker, an opaque overlay of big buttons, one per page in two rows of
  *         three, the current one highlighted; Gaming is greyed out and does nothing while its tab is hidden. A button
  *         switches there; a tap outside the buttons closes it.
  *       - a left/right swipe cuts to the neighbour at once (the content does not follow the finger: the tileview never
  *         scrolls by touch, LV_EVENT_GESTURE does it), no wrap, the hidden gaming tab skipped.
  *       - a press that travels more than TAP_SLOP never clicks anything (touch_read_track() + click_filter()).
- *   - Slide (CONFIG_DASH_NAV_SLIDE; 0.5.0-rc6): the tileview scrolls with the finger (no wrap), page dots at the
+ *   - Slide (CONFIG_DASH_NAV_SLIDE): the tileview scrolls with the finger (no wrap), page dots at the
  *     bottom, and the automatic switches slide (LV_ANIM_ON).
  *   - Either way every programmatic switch is nav_goto(), and tile_activated() is the one place a switch lands (dots
  *     or picker, auto-switch bookkeeping).
@@ -22,12 +22,12 @@
  * The gaming tab is there only while a game client runs (`G cs2` / `G dota`): hidden, no swipe stops there, and its
  * picker button is greyed out (menu) or it has no page dot (slide) (ui_gaming_show(); the tile is hidden, not deleted,
  * so nothing is allocated).
- * "Game auto-switch" (0.5.0, ui_auto_gaming()): a game starting (CS2 or Dota connecting, a Dota match going in progress) or a
+ * "Game auto-switch" (ui_auto_gaming()): a game starting (CS2 or Dota connecting, a Dota match going in progress) or a
  * bomb being planted switches to the gaming tab once. A match ending stays there (its summary shows); the client going
  * away switches back to the tile the switch came from (or weather) and then hides the tab; a bomb's end returns from a
  * bomb's switch. A swipe away from the gaming tab cancels any return, and nothing else moves it.
  * ui_set_dark() puts the whole UI to sleep while the PC is off (link.c) and wakes it like a boot.
- * Swipe cost (0.5.0-rc5): each non-clock tile carries its own top bar (ui_bar.c), so nothing above the tileview changes
+ * Swipe cost: each non-clock tile carries its own top bar (ui_bar.c), so nothing above the tileview changes
  * during a swipe; the screen paints its black only around the cards (screen_draw()); the frame times of every swipe
  * are kept for the HEAP line (ui_frame_stats()).
  * Everything here runs under the LVGL port lock.
@@ -77,7 +77,7 @@ static int auto_from = -1; /* the tile an auto-switch came from, -1 = no return 
 static bool auto_bomb;     /* that switch was for a bomb: its end returns, a game's end too */
 static bool gaming_shown = true, hide_pending; /* the gaming tab; hide it once the slide away from it ends */
 static time_t shown_sec = -1;
-#define CARDS_MAX 40 /* ui_card()'s cards, for screen_draw() (0.5.0-rc5) */
+#define CARDS_MAX 40 /* ui_card()'s cards, for screen_draw() */
 #define CUTS_MAX (3 * 10) /* 3 rects per card on screen (two tiles mid-swipe show at most 7); more are just not cut */
 static lv_obj_t *cards[CARDS_MAX];
 static int n_cards;
@@ -218,8 +218,8 @@ static bool picker_shown(void)
     return picker != NULL && !lv_obj_is_hidden(picker);
 }
 
-/* The picker's buttons: every page in two rows of three; the current page highlighted. Gaming is always there
- * (0.5.0-rc9, owner: "game tab grayed out if its not there"): greyed out (C_DIM, no pressed look) while its tab is
+/* The picker's buttons: every page in two rows of three; the current page highlighted. Gaming is always there:
+ * greyed out (C_DIM, no pressed look) while its tab is
  * hidden, and a tap on it does nothing (nav_goto() refuses a hidden tile, so the picker stays open). */
 static void picker_layout(void)
 {
@@ -259,7 +259,7 @@ static void picker_set(bool open)
 #endif
 
 /* Where every tile switch lands: the dots (slide) or the picker closed (menu), the auto-switch's return cancelled when
- * the owner left the gaming tab, the gaming tab hidden after a switch away from it that ui_gaming_show() asked for. */
+ * the user left the gaming tab, the gaming tab hidden after a switch away from it that ui_gaming_show() asked for. */
 static void tile_activated(void)
 {
     lv_obj_t *active = lv_tileview_get_tile_active(tv);
@@ -331,7 +331,7 @@ void ui_gaming_show(bool show)
 }
 
 /* start: a game started or a bomb was planted (bomb); slide to the gaming tab, once. !start: the bomb's result went
- * away: slide back where its switch came from if the owner is still on the gaming tab. (The client going away is
+ * away: slide back where its switch came from if the user is still on the gaming tab. (The client going away is
  * ui_gaming_show(false).) */
 void ui_auto_gaming(bool start, bool bomb)
 {
@@ -353,7 +353,7 @@ void ui_auto_gaming(bool start, bool bomb)
     if (active == TILE_GAMING) nav_goto(back);
 }
 
-/* Frame times while the tileview scrolls (0.5.0-rc5: a swipe, its settle animation, a slide by the auto-switch or
+/* Frame times while the tileview scrolls (a swipe, its settle animation, a slide by the auto-switch or
  * "Back to clock"), for the HEAP line (link.c, ui_frame_stats()). esp_lvgl_port's flush (direct mode, avoid_tearing)
  * hands the frame over and returns at the vsync that shows it, so:
  *   render   = refresh start -> the frame's last flush starts (the vsync wait not included);
@@ -440,7 +440,7 @@ void ui_frame_stats(char *buf, size_t len)
     if (fs != NULL) memset(fs, 0, sizeof(*fs));
 }
 
-/* The screen's black, painted only where no card covers it (0.5.0-rc5). LVGL paints a parent before its children, so
+/* The screen's black, painted only where no card covers it. LVGL paints a parent before its children, so
  * a full-screen fill went under every card and was painted over by it: on the stats tile ~180 K of a frame's ~480 K
  * pixel writes, and PSRAM bandwidth is what limits a frame here. Every card from ui_card() that is on screen and fully
  * opaque is left out as a cross, its rect minus the four radius x radius corner squares, which stay in the fill under
@@ -532,7 +532,7 @@ static void screen_draw(lv_event_t *e)
     for (int k = 0; k < n_open; k++) bg_fill(layer, &open[k]);
 }
 
-/* ---------- navigation input, menu (0.5.0-rc8/rc9) ---------- */
+/* ---------- navigation input, menu ---------- */
 #if !NAV_SLIDE
 
 static void pick_clicked(lv_event_t *e)
@@ -555,7 +555,7 @@ static void gesture_ev(lv_event_t *e)
     lv_indev_t *in = lv_indev_active();
     if (in == NULL || dark || picker_shown()) return;
     lv_dir_t d = lv_indev_get_gesture_dir(in);
-    if (d == LV_DIR_TOP) { /* a swipe from bottom to top opens the picker (0.5.0-rc9, owner) */
+    if (d == LV_DIR_TOP) { /* a swipe from bottom to top opens the picker */
         lv_indev_wait_release(in);
         picker_set(true);
         return;
@@ -691,7 +691,7 @@ void ui_create(void)
 #if NAV_SLIDE
         tiles[i] = lv_tileview_add_tile(tv, i, 0, i == 0 ? LV_DIR_RIGHT : i == TILES - 1 ? LV_DIR_LEFT : LV_DIR_HOR);
 #else
-        /* No scroll direction: a finger never moves the tileview (0.5.0-rc8); swipes are gestures, cut by nav_goto(). */
+        /* No scroll direction: a finger never moves the tileview; swipes are gestures, cut by nav_goto(). */
         tiles[i] = lv_tileview_add_tile(tv, i, 0, LV_DIR_NONE);
 #endif
         lv_obj_set_style_pad_all(tiles[i], 0, 0);
@@ -741,8 +741,8 @@ void ui_create(void)
 
 /* Dark (link.c: the PC is off): the backlight to 0 by bl_set(), i.e. LEDC duty 0 with the pin low and no PWM, as
  * before the first frame at boot; no redraws (invalidation off, so LVGL renders nothing); touch off (the GT911's
- * ghost touches must neither act nor wake it). Waking keeps the tile it went dark on (the panel never rebooted;
- * owner 14.11.2026: "shows same screen"), drawn in full, then the stored brightness faded in. */
+ * ghost touches must neither act nor wake it). Waking keeps the tile it went dark on (the panel never rebooted),
+ * drawn in full, then the stored brightness faded in. */
 void ui_set_dark(bool on)
 {
     lv_display_t *disp = lv_obj_get_display(tv);

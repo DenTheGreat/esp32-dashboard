@@ -1,5 +1,5 @@
 /**
- * The CS2 bomb timer on the gaming tab (0.5.0; before, a full-screen overlay above every tile), fed by `B` lines
+ * The CS2 bomb timer on the gaming tab, fed by `B` lines
  * (PROTOCOL.md):
  *   B planted <ms> <total_ms> <margin_ms> <measured>   show it (or re-sync it) and count down on the panel's own
  *                               clock from total_ms - ms; a repeat while counting only moves the start
@@ -8,11 +8,10 @@
  * what past explosions measured); the game gives a player no countdown. The digits show that best estimate. The
  * hints are conservative: a defuse without a kit needs 10 s, with a kit 5 s, and each zone ends margin_ms early (the
  * worst error measured, or a default until it is measured), so the panel never offers a defuse that cannot finish.
- * A measured margin is shown under the bar as "± x.x s"; the bar's marks sit where the hints switch. The owner's pick
- * (13.11.2026): kit-only digits, hint and bar in temperature amber, too-late in red.
+ * A measured margin is shown under the bar as "± x.x s"; the bar's marks sit where the hints switch. Kit-only digits, hint and bar in temperature amber, too-late in red.
  * It shows only on the gaming tab (ui_gaming.c puts it in place of the CS2 view while it runs); with "Game
- * auto-switch" on, a fresh plant slides there from any other tile and the panel slides back once it hides (ui.c),
- * as the overlay used to come and go. The tab's bar and page dots stay around it, as on every tile.
+ * auto-switch" on, a fresh plant slides there from any other tile and the panel slides back once it hides (ui.c).
+ * The tab's top bar stays around it, as on every tile.
  * Cost: built with the tab at boot (PSRAM, like the rest of the UI); its timer runs only while a countdown or a result
  * is up. While counting, the tenths and the bar redraw every 100 ms and the big seconds once a second (off-screen
  * tiles are not redrawn at all); about 10 objects.

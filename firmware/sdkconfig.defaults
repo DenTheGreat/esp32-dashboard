@@ -1,4 +1,4 @@
-# --- From spike-clock (proven on this board) ---
+# --- Target and flash ---
 CONFIG_IDF_TARGET="esp32s3"
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
@@ -39,6 +39,6 @@ CONFIG_LV_BUILD_EXAMPLES=n
 # Two render threads (LVGL's own FreeRTOS draw units); esp_lvgl_port's mutex still serialises all UI calls.
 CONFIG_LV_OS_FREERTOS=y
 CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2
-# Navigation (0.5.0-rc10; menuconfig "Dashboard" -> "Navigation"): the default is the menu (a swipe up opens the page
-# picker, left/right swipes cut instantly). For the sliding pages with page dots (0.5.0-rc6's), uncomment:
+# Navigation (menuconfig "Dashboard" -> "Navigation"): the default is the menu (a swipe up opens the page
+# picker, left/right swipes cut instantly). For the sliding pages with page dots, uncomment:
 # CONFIG_DASH_NAV_SLIDE=y

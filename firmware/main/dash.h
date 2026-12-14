@@ -5,19 +5,19 @@
 
 #define DISK_MAX 8   /* rows shown on tile 2; `disk_total` counts the rest for "+N" */
 #define DIMM_MAX 4
-#define CPU_TH_MAX 32 /* logical CPUs shown as bars (the owner's 7800X3D has 16) */
+#define CPU_TH_MAX 32 /* logical CPUs shown as bars (a 7800X3D has 16) */
 
 /* One `S` snapshot. Any value the PC sent as null, or did not send, is NAN. */
 typedef struct {
     float cpu_load, cpu_temp, cpu_fan;
     int8_t cpu_th[CPU_TH_MAX]; /* busy % per logical CPU (cpu0, cpu1, ...), -1 = unknown */
-    int cpu_th_n;              /* 0: the host sent none (before 0.3.3) */
+    int cpu_th_n;              /* 0: the host sent none */
     float gpu_load, gpu_edge, gpu_hot, gpu_mem, gpu_fan;
     float gpu_pw, gpu_pcap;   /* W */
     float gpu_sclk, gpu_mclk; /* MHz */
     float gpu_vram, gpu_vramt; /* GiB */
     float net_rx, net_tx;     /* bytes/s */
-    float ram_used, ram_total, ram_pct;        /* GiB, %: htop's "used" (0.4.0) */
+    float ram_used, ram_total, ram_pct;        /* GiB, %: htop's "used" */
     float ram_buf, ram_shared, ram_cache, ram_cmp; /* GiB: htop's buffers, shared, cache, compressed (zswap) */
     float swap_used, swap_total;               /* GiB; swap_total 0 or NAN = no swap */
     float dimm[DIMM_MAX];
@@ -77,10 +77,10 @@ typedef struct {
     } dy[WX_DAYS];
 } weather_t;
 
-/* `G`: the game the gaming tab shows (0.5.0). */
+/* `G`: the game the gaming tab shows. */
 typedef enum { GAME_NONE, GAME_CS2, GAME_DOTA } game_t;
 
-/* One `D` line (0.5.0): Dota 2 as the gaming tab shows it. Every time is a game-clock second (as `clock`); numbers the
+/* One `D` line: Dota 2 as the gaming tab shows it. Every time is a game-clock second (as `clock`); numbers the
  * host did not send are DOTA_NA, labels it did not send "". See PROTOCOL.md "The Dota 2 view". */
 #define DOTA_NA (-1000000)
 #define DOTA_LABEL 16 /* the host sends at most 15 bytes */
@@ -102,7 +102,7 @@ typedef struct {
     int kills, deaths, assists, gpm, xpm, nw;
 } dota_t;
 
-/* One `C` line (0.5.0): the CS2 match being played. Numbers not sent are DOTA_NA, texts "". */
+/* One `C` line: the CS2 match being played. Numbers not sent are DOTA_NA, texts "". */
 typedef struct {
     bool match; /* false for `C{}`: the menu, or the match is over */
     char map[32], mode[16], phase[16];
@@ -114,7 +114,7 @@ typedef struct {
     int len;         /* the match clock (s) when the line was sent; the panel runs it on */
 } cs2_t;
 
-/* One `L` line (0.5.0): the last finished match of each game, newest first; the gaming tab shows them while no game
+/* One `L` line: the last finished match of each game, newest first; the gaming tab shows them while no game
  * runs. Numbers not sent are DOTA_NA, texts "". */
 #define MATCHES_MAX 2
 typedef struct {
@@ -130,7 +130,7 @@ typedef struct {
     } m[MATCHES_MAX];
 } matches_t;
 
-/* backlight.c (from bedside/main): GPIO38 through LEDC at 25 kHz, perceptual 0..100, fades monotonically.
+/* backlight.c: GPIO38 through LEDC at 25 kHz, perceptual 0..100, fades monotonically.
  * bl_dark() first (pin low), bl_init() after the panel; dark until the first bl_set(); 100 % holds the pin
  * high (no PWM). The fade timer runs only while fading. bl_set() is safe from any task. */
 void bl_dark(void);
@@ -142,11 +142,11 @@ int bl_duty_for(float pct); /* the perceptual curve, for the host tests */
  * value; settings_service() (ui.c's tick, LVGL task) writes each key once it has been still for a moment. */
 #define BRIGHT_MIN 5
 #define BRIGHT_MAX 100
-#define BRIGHT_DEFAULT 50 /* nothing stored yet (owner: 100 % is too bright for a dashboard) */
+#define BRIGHT_DEFAULT 50 /* nothing stored yet (100 % is too bright for a dashboard) */
 typedef enum {
     SET_BRIGHT, /* "bright": backlight %, BRIGHT_MIN..BRIGHT_MAX, default BRIGHT_DEFAULT */
-    /* "bomb" (0.4.0, the bomb overlay's switch) is retired since 0.5.0: a stored value is left in NVS and ignored */
-    SET_GAMESW, /* "gamesw": slide to the gaming tab when a game starts (and back), 0/1, default 1 (0.5.0) */
+    /* the retired "bomb" key (an old bomb-overlay switch) is left in NVS and ignored */
+    SET_GAMESW, /* "gamesw": slide to the gaming tab when a game starts (and back), 0/1, default 1 */
     SET_HOME,   /* "home": back to the clock after 1 min without touch, 0/1, default 0 (opt-in) */
     SET_SLEEP,  /* "sleep": dark while the PC is off (`PWR off`, or 60 s without a host line), 0/1, default 1 */
     SET_COUNT
@@ -178,8 +178,8 @@ void ui_show_game(game_t game, const char *map); /* `G` (ui_gaming.c) */
 void ui_show_dota(const dota_t *d);              /* `D` (ui_gaming.c) */
 void ui_show_cs2(const cs2_t *c);                /* `C` (ui_gaming.c) */
 void ui_show_matches(const matches_t *m);        /* `L` (ui_gaming.c) */
-void ui_show_net(int rtt_ms, int loss_pct);      /* `N` (ui_bar.c, 0.5.0-rc4): rtt_ms -1 = offline */
-/* The swipe frame times since the last call, as the HEAP line's "fr=... iv=... n=..." (ui.c, 0.5.0-rc5); then starts over. */
+void ui_show_net(int rtt_ms, int loss_pct);      /* `N` (ui_bar.c): rtt_ms -1 = offline */
+/* The swipe frame times since the last call, as the HEAP line's "fr=... iv=... n=..." (ui.c); then starts over. */
 void ui_frame_stats(char *buf, size_t len);
 /* link.c: the PC went off (dark: backlight 0, no redraws, touch ignored) or came back (the clock, then the stored
  * brightness faded in, as at boot). */

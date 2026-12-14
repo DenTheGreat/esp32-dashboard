@@ -2,7 +2,7 @@
  * Size: 48 px
  * Bpp: 4
  * Opts: tools/fonts/ttf2lvgl.py JetBrainsMonoNerdFont-Regular.ttf 48 font_nav48 --range 0xF0493 --range 0xF066A --range 0xF0150 --range 0xF029A --range 0xF0595 --range 0xF0297
- * The page picker's icons (0.5.0-rc8): cog, tune_vertical, clock_outline, gauge, weather_partly_cloudy,
+ * The page picker's icons: cog, tune_vertical, clock_outline, gauge, weather_partly_cloudy,
  * gamepad_variant. adv_w widened to each glyph's ink, as in every font_icon* (Nerd Font MDI glyphs are
  * double-width in a monospace font: advance 28.8 px, ink up to 45 px).
  ******************************************************************************/

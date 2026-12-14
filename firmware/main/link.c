@@ -7,13 +7,13 @@
  *   W<json>   weather (<= 1023 bytes)          -> no reply on success
  *   AB/AD/AE  cover art transfer (RGB565, base64, CRC-32) -> `ERR art` only on failure
  *   B planted <ms> <total_ms> <margin_ms> <0|1> / B clear <result>   the CS2 bomb countdown (ui_bomb.c, on the gaming
- *             tab since 0.5.0); `ERR bomb` if malformed
- *   G <game> [map]   the game the gaming tab shows: none / cs2 / dota (0.5.0); `ERR game` if unknown
- *   D<json>   Dota 2 for the gaming tab (<= 1023 bytes, 0.5.0) -> no reply on success
- *   C<json>   the CS2 match being played, for the gaming tab (0.5.0) -> no reply on success
- *   L<json>   the last matches, shown on the gaming tab while no game runs (0.5.0) -> no reply on success
- *   N <rtt_ms> <loss_pct> / N off   the PC's connection health, for the top bar (0.5.0-rc4); `ERR net` if malformed
- *   PWR off   the PC is shutting down: dark (ui_set_dark), with "Sleep with PC" on (0.4.0)
+ *             tab); `ERR bomb` if malformed
+ *   G <game> [map]   the game the gaming tab shows: none / cs2 / dota; `ERR game` if unknown
+ *   D<json>   Dota 2 for the gaming tab (<= 1023 bytes) -> no reply on success
+ *   C<json>   the CS2 match being played, for the gaming tab -> no reply on success
+ *   L<json>   the last matches, shown on the gaming tab while no game runs -> no reply on success
+ *   N <rtt_ms> <loss_pct> / N off   the PC's connection health, for the top bar; `ERR net` if malformed
+ *   PWR off   the PC is shutting down: dark (ui_set_dark), with "Sleep with PC" on
  *   PWR on    (and any other host line) the PC is on: wakes a dark panel
  * With "Sleep with PC" on, the panel also goes dark after DARK_AFTER_US without a host line (suspend, a crash, a host
  * that died before `PWR off`), counted from the later of that line and the switch turning on. READY keeps repeating
@@ -22,12 +22,12 @@
  * The UI sends `CMD <action>` through link_send(); this file sends `CMD art` itself (see art_check()).
  * UART0 runs at LINK_BAUD from link_start() on; the ROM bootloader and early boot logs are at 115200.
  * `READY dash <ver> heap ...` goes out once the reader listens, and again every READY_AGAIN_US while no line
- * has come from the host for that long (0.3.2): a host that opened the port without resetting the panel
+ * has come from the host for that long: a host that opened the port without resetting the panel
  * still learns what is on the other end without writing first. The heap fields are diagnostics.
  * `HEAP ...` (the same fields plus uptime) goes out every HEAP_EVERY_US, so the host's journal shows the panel's
- * memory over uptime without anyone opening the port. Both carry `rst=<reason>` (0.4.0), esp_reset_reason() by
+ * memory over uptime without anyone opening the port. Both carry `rst=<reason>`, esp_reset_reason() by
  * name, so a brownout or watchdog reboot shows in the journal. HEAP then ends in the swipe frame times of those
- * 5 minutes (0.5.0-rc5, ui_frame_stats()): `fr=<p50>/<p95>/<max>ms iv=<p50>/<p95>/<max>ms n=<frames>`.
+ * 5 minutes (ui_frame_stats()): `fr=<p50>/<p95>/<max>ms iv=<p50>/<p95>/<max>ms n=<frames>`.
  * cJSON allocates in PSRAM: each S/M/W/X parse is a burst of small blocks, which in internal RAM would compete with
  * LVGL's render scratch on the other core and fragment the heap.
  * The last ART_SLOTS covers are cached in PSRAM (allocated once at boot, LRU overwrite in place), so a
@@ -56,7 +56,7 @@
 #include "dash.h"
 
 #define LINK_UART UART_NUM_0
-#define LINK_BAUD 460800 /* since 0.3.0; the host's LINK_BAUD must match */
+#define LINK_BAUD 460800 /* the host's LINK_BAUD must match */
 #define LINK_RX_BUF 16384 /* ~350 ms of link at ~46 KB/s: a cover burst survives the link task waiting on the LVGL lock */
 #define LINE_LEN 1280     /* a letter + 1023 bytes of JSON, plus slack */
 

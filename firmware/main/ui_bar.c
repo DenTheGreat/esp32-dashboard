@@ -1,10 +1,10 @@
 /**
- * The top bar (0.5.0-rc5): a status strip that each non-clock tile builds into itself with bar_create(), so it slides
- * with its page during a swipe (until rc4 it was one bar above the tileview whose opacity followed the swipe). The
+ * The top bar: a status strip that each non-clock tile builds into itself with bar_create(), so it moves
+ * with its page during a swipe. The
  * clock tile builds only the sticky slots, the mic-muted badge, with bar_create_sticky(), in the same place.
- *   Left:  the time, Digital-7 36 (the stats tile's header before rc3).
+ *   Left:  the time, Digital-7 36.
  *   Right: a flex row of status slots that show and hide by themselves and reflow: network rates, "no PC data",
- *          the link dot or the connection health (0.5.0-rc4, `N`), the date, the mic-muted badge. A new indicator is
+ *          the link dot or the connection health (`N`), the date, the mic-muted badge. A new indicator is
  *          one bar_slot_add() call in build() and a line in each setter.
  * Every update goes to every instance, and the state is kept here, so an instance built later starts from it. An
  * instance on a tile off the screen invalidates nothing (LVGL drops invalidations outside the screen; the sim checks
@@ -17,7 +17,7 @@
 #include "ui_priv.h"
 
 #define SLOT_ROW_H 34 /* the tallest slot (the ping's two lines, 18 + 15); every slot is centred in it */
-#define SLOT_ROW_Y 2  /* centre y 19, as the 24 px row at y 7 before rc4: the other slots did not move */
+#define SLOT_ROW_Y 2  /* centre y 19 */
 #define BARS_MAX 6    /* settings, controls, clock (sticky slots only), stats, weather, gaming */
 
 typedef struct {

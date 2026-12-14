@@ -5,9 +5,9 @@
 #include "lvgl.h"
 #include "dash.h"
 
-/* Navigation style, chosen at build time (0.5.0-rc10, menuconfig "Dashboard" -> "Navigation"; the sim compiles a
- * second binary with -DCONFIG_DASH_NAV_SLIDE=1): slide = 0.5.0-rc6's sliding tileview with page dots; otherwise
- * (CONFIG_DASH_NAV_MENU, the default) 0.5.0-rc9's page picker and instant cuts. */
+/* Navigation style, chosen at build time (menuconfig "Dashboard" -> "Navigation"; the sim compiles a second binary
+ * with -DCONFIG_DASH_NAV_SLIDE=1): slide = a sliding tileview with page dots; otherwise (CONFIG_DASH_NAV_MENU, the
+ * default) a page picker and instant cuts. */
 #ifdef ESP_PLATFORM
 #include "sdkconfig.h"
 #endif
@@ -17,9 +17,9 @@
 #define NAV_SLIDE 0
 #endif
 
-/* Palette (0.2.2): neutral grayscale, every value a multiple of 8 so R5/G6/B5 stay exactly neutral
+/* Palette: neutral grayscale, every value a multiple of 8 so R5/G6/B5 stay exactly neutral
  * in RGB565. Colour is reserved for temperature values on the stats tile (T_*), the mic-muted badge and the bomb's
- * kit-only/too-late, per the owner; the top bar's connection health (0.5.0-rc4) borrows T_WARM/T_HOT for warnings. */
+ * kit-only/too-late; the top bar's connection health borrows T_WARM/T_HOT for warnings. */
 #define C_BG 0x000000
 #define C_CARD 0x181818
 #define C_BORDER 0x282828
@@ -37,7 +37,7 @@
 #define C_DOT_OFF 0x383838
 #define C_SEG_ON 0xf0f0f0  /* lit 7-segment */
 #define C_SEG_OFF 0x303030 /* unlit 7-segment: dim but visible ("half-lit") */
-/* The gaming tab's text (0.5.0-rc3, owner: "no light grey on grey"): on C_CARD, values 13.5:1, quiet values 7.5:1,
+/* The gaming tab's text, kept off light-grey-on-grey: on C_CARD, values 13.5:1, quiet values 7.5:1,
  * labels 6.2:1 (WCAG; the sim checks every label there). */
 #define C_VALUE 0xe0e0e0 /* about 87 % white: pure white blooms on the IPS panel */
 #define C_QUIET 0xa8a8a8 /* a value slot with nothing coming */
@@ -47,7 +47,7 @@
 #define T_WARM 0xffcc66
 #define T_HOT 0xff6666
 
-LV_FONT_DECLARE(font_nav48); /* the page picker's icons (0.5.0-rc8) */
+LV_FONT_DECLARE(font_nav48); /* the page picker's icons */
 LV_FONT_DECLARE(font_dig36);
 LV_FONT_DECLARE(font_dig56);
 LV_FONT_DECLARE(font_dig96);
@@ -160,7 +160,7 @@ void weather_tile_show(const weather_t *w);
 void bomb_build(lv_obj_t *tile); /* the CS2 bomb countdown (ui_bomb.c), on the gaming tab */
 bool ui_bomb_showing(void);
 
-void gaming_tile_build(lv_obj_t *tile); /* the gaming tab (ui_gaming.c, 0.5.0) */
+void gaming_tile_build(lv_obj_t *tile); /* the gaming tab (ui_gaming.c) */
 void gaming_tile_tick(void);            /* ui.c's tick: the Dota clock and countdowns */
 void gaming_tile_refresh(void);         /* the bomb came or went: pick the view */
 bool gaming_tile_live(void);            /* a game client runs, or a bomb ticks: "Back to clock" waits */

@@ -1,7 +1,7 @@
 /**
- * Tile 5 (0.5.0): the game being played. It is there only while a game client posts (`G cs2` / `G dota`, menu
+ * Tile 5: the game being played. It is there only while a game client posts (`G cs2` / `G dota`, menu
  * included); ui.c hides it on `G none` (ui_gaming_show()).
- * Type and colour (0.5.0-rc3, owner: "bigger, no light grey on grey"): labels in Montserrat 20 (C_KEY), values in
+ * Type and colour (big text, no light grey on grey): labels in Montserrat 20 (C_KEY), values in
  * Inter Medium 28 with tabular digits (font_val28, C_VALUE), the Dota clock and the CS2 rounds in Inter Display
  * SemiBold 40 (font_num40, tabular), all on dark cards. Every text reaches 4.5:1 against its own background, every
  * value 7:1 (the sim checks it). Amber (T_WARM) marks a countdown in its last 15 s.
@@ -322,7 +322,7 @@ void ui_show_game(game_t g, const char *map)
     if (g != GAME_CS2) have_cs2 = false;
     if (g != GAME_NONE) ui_gaming_show(true);
     gaming_tile_refresh();
-    if (g != GAME_NONE && g != prev) ui_auto_gaming(true, false); /* a game client connected (CS2 or Dota, 0.5.0-rc6) */
+    if (g != GAME_NONE && g != prev) ui_auto_gaming(true, false); /* a game client connected (CS2 or Dota) */
     if (g == GAME_NONE && prev != GAME_NONE) ui_gaming_show(false);      /* the client went away */
 }
 

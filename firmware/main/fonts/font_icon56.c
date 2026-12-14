@@ -2,7 +2,7 @@
  * Size: 56 px
  * Bpp: 4
  * Opts: --bpp 4 --format lvgl --no-compress --lv-include lvgl.h --font /usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf --size 56 -r 0xF05A8 --lv-font-name font_icon56 -o font_icon56.c
- * adv_w widened to each glyph's ink (0.4.0): Nerd Font icons are double-width in a monospace font, so
+ * adv_w widened to each glyph's ink: Nerd Font icons are double-width in a monospace font, so
  * their advance was half their width and the next item in a row was drawn over the icon.
  ******************************************************************************/
 

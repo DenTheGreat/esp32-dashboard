@@ -1,6 +1,5 @@
 /**
- * Tile 3: four cards fed by `S`, below the top bar (ui_bar.c, which carries the clock, rates, date and link state
- * since 0.4.0): CPU and GPU arc gauges (the CPU card adds a thin bar per logical CPU, the GPU card power and
+ * Tile 3: four cards fed by `S`, below the top bar (ui_bar.c, which carries the clock, rates, date and link state): CPU and GPU arc gauges (the CPU card adds a thin bar per logical CPU, the GPU card power and
  * clocks), memory (htop's breakdown, swap, VRAM, DIMM temperatures), and a 2-column storage grid of up to 8 drives.
  * Temperatures are coloured mint / amber / red, loads glide over 300 ms; everything else is grayscale.
  */
@@ -16,9 +15,9 @@
 #define DRIVE_ROW_Y 30
 #define DRIVE_ROW_H 24
 
-/* Per-thread bars on the CPU card (owner's pick, 13.11.2026): two groups beside the fan reading, the first half of
+/* Per-thread bars on the CPU card two groups beside the fan reading, the first half of
  * `th` on the left and the second half on the right (the host sends each core's first thread, then their SMT
- * siblings). 16 threads are 8 + 8 bars of 5 px with 3 px gaps, as since 0.3.3; fewer get wider bars (up to TH_W_MAX),
+ * siblings). 16 threads are 8 + 8 bars of 5 px with 3 px gaps; fewer get wider bars (up to TH_W_MAX),
  * more get thinner ones and tighter gaps, a group never wider than TH_BOX_W. */
 #define TH_BOX_W 61 /* 8 bars of 5 px with 3 px gaps: clear of the fan reading between the groups */
 #define TH_W_MAX 8
@@ -68,7 +67,7 @@ static void fmt_unit(char *buf, size_t n, float v, const char *unit)
     }
 }
 
-/* Bytes per second in binary units like waybar, at most 4 characters: 0B 999B 340K 1.2M 12M 1.5G. */
+/* Bytes per second in binary units, at most 4 characters: 0B 999B 340K 1.2M 12M 1.5G. */
 void ui_fmt_rate(char *buf, size_t n, float v)
 {
     const float k = 1024.0f, m = k * k, g = m * k;
@@ -525,12 +524,12 @@ static void storage_show(const stats_t *s)
 
 /* ---------- GPU power and clocks ---------- */
 
-/* Top-right of the GPU card, level with its icon: "23 W" (no bar, and no bolt icon: it touched the arc, owner
- * 13.11.2026); clocks along the bottom. */
+/* Top-right of the GPU card, level with its icon: "23 W" (no bar, and no bolt icon: it touched the arc);
+ * clocks along the bottom. */
 static void gpu_extra_build(lv_obj_t *card)
 {
     /* The watts with a small "W" under them, mirroring the icon and "GPU" on the left, so three digits stay
-     * clear of the arc (owner 14.11.2026: "341 W" on one line nearly touched it). */
+     * clear of the arc ("341 W" on one line nearly touched it). */
     gpu_pw = ui_label(card, &lv_font_montserrat_16, C_WHITE, "--");
     lv_obj_align(gpu_pw, LV_ALIGN_TOP_RIGHT, -12, 12);
     lv_obj_t *w = ui_label(card, &lv_font_montserrat_12, C_LABEL, "W");

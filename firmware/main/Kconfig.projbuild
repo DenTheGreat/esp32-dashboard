@@ -4,7 +4,7 @@ menu "Dashboard"
         prompt "Navigation"
         default DASH_NAV_MENU
         help
-            How the pages are switched (0.5.0-rc10). Both keep left/right swipes, the auto-switch to the gaming tab
+            How the pages are switched. Both keep left/right swipes, the auto-switch to the gaming tab
             and "Back to clock".
 
         config DASH_NAV_MENU
@@ -12,13 +12,12 @@ menu "Dashboard"
             help
                 A swipe from bottom to top opens the page picker (big buttons, Gaming greyed out while there is no
                 game); a left/right swipe cuts to the neighbour at once. No navigation animation, nothing at the
-                bottom of the screen (0.5.0-rc9).
+                bottom of the screen.
 
         config DASH_NAV_SLIDE
             bool "Slide: pages follow the finger, page dots"
             help
-                The pages scroll with the finger and snap, page dots at the bottom, and the automatic switches slide
-                (0.5.0-rc6).
+                The pages scroll with the finger and snap, page dots at the bottom, and the automatic switches slide.
     endchoice
 
 endmenu

@@ -1,8 +1,8 @@
 /**
- * Tile 0 (0.4.0): the panel's own settings, stored in NVS by settings.c, and a read-only info card.
- *   Brightness     the slider from the controls tile (0.3.2), moved as it was: 5-100 % (perceptual, backlight.c),
+ * Tile 0: the panel's own settings, stored in NVS by settings.c, and a read-only info card.
+ *   Brightness     the backlight slider: 5-100 % (perceptual, backlight.c),
  *                  live while dragging, saved once it has been still for a moment. It works without the PC.
- *   Game auto-switch  (0.5.0, in the place of 0.4.0's "Bomb timer") slide to the gaming tab when a game starts or a
+ *   Game auto-switch  slide to the gaming tab when a game starts or a
  *                  CS2 bomb is planted, and back when it ends (ui.c, ui_auto_gaming()), default on.
  *   Back to clock  after 1 min without touch on another tile, slide to the clock (ui.c's tick), default off.
  *   Sleep with PC  dark while the PC is off (link.c: `PWR off`, or 60 s without a host line), default on.
@@ -26,10 +26,10 @@
 #define TOGGLE_H 68
 #define TOGGLE_Y(i) (CARD_Y + BRIGHT_H + CARD_GAP + (i) * (TOGGLE_H + CARD_GAP))
 #define INFO_Y TOGGLE_Y(3)
-#define INFO_H (448 - INFO_Y) /* ends where the controls tile's cards ended before 0.4.0, above the page dots */
+#define INFO_H (448 - INFO_Y) /* ends at the bottom of the content area */
 #define INFO_ROW_Y 20
 #define INFO_ROW_H 24
-#define BRIGHT_FADE_MS 120 /* a jump to a tapped spot on the track (the bedside's preview fade) */
+#define BRIGHT_FADE_MS 120 /* a jump to a tapped spot on the track (a preview fade) */
 #define LINK_OK_S 5        /* a host line within this long = connected (the stats tile greys out after 5 s too) */
 
 typedef struct {
@@ -60,7 +60,7 @@ static void bright_changed(lv_event_t *e)
     setting_set(SET_BRIGHT, v); /* saved, debounced, by ui.c's tick */
 }
 
-/* [sun] ====o------ 60 %   The slider is styled as the bedside's (ui_settings.c style_slider). */
+/* [sun] ====o------ 60 %   The slider's own style. */
 static void bright_build(lv_obj_t *tile, int y)
 {
     lv_obj_t *card = ui_card(tile, CARD_X, y, CARD_W, BRIGHT_H);
@@ -81,7 +81,7 @@ static void bright_build(lv_obj_t *tile, int y)
     lv_obj_set_style_outline_width(s, 0, LV_STATE_FOCUS_KEY);
     lv_obj_set_ext_click_area(s, 14);
 #if !NAV_SLIDE
-    /* Its drags are its own: a sideways drag on it must not reach the screen as a page swipe (0.5.0-rc8, ui.c). */
+    /* Its drags are its own: a sideways drag on it must not reach the screen as a page swipe (ui.c). */
     lv_obj_set_gesture_bubble(s, false);
 #endif
     lv_obj_add_event_cb(s, bright_changed, LV_EVENT_VALUE_CHANGED, NULL);
@@ -195,7 +195,7 @@ void settings_tile_build(lv_obj_t *tile)
     toggle_build(&home_toggle, tile, TOGGLE_Y(1), SET_HOME, "Back to clock", "after 1 min without touch");
     toggle_build(&sleep_toggle, tile, TOGGLE_Y(2), SET_SLEEP, "Sleep with PC", "screen off when the PC shuts down");
 
-    /* Firmware    0.4.0      Uptime        2 h 14 min
+    /* Firmware    0.5.0      Uptime        2 h 14 min
      * Last reset  POWERON        Internal RAM  131 KB free
      * PC link     connected                                   */
     lv_obj_t *card = ui_card(tile, CARD_X, INFO_Y, CARD_W, INFO_H);

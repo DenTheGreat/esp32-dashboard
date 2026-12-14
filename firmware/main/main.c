@@ -1,6 +1,6 @@
 /**
  * PC dashboard for the Guition ESP32-4848S040 (ESP32-S3, 480x480 ST7701S RGB panel, GT911 touch).
- * Panel bring-up is copied from spike-clock, which is proven on this board; see HARDWARE.md.
+ * Panel bring-up follows the vendor's reference init; see HARDWARE.md.
  * The serial protocol is in PROTOCOL.md and implemented in link.c.
  */
 #include <stdio.h>
@@ -194,19 +194,19 @@ static void set_time_from_build(void)
 void app_main(void)
 {
     set_time_from_build();
-    bl_dark(); /* as 0.3.1: the pin low before the panel starts */
+    bl_dark(); /* the pin low before the panel starts */
     /* Created on core 0, so the RGB bounce-buffer ISR runs there; LVGL renders on core 1. */
     esp_lcd_panel_handle_t panel = panel_start();
     esp_lcd_touch_handle_t touch = touch_start();
-    /* After the panel and touch, as in 0.3.1 (0.3.2 ran these first and showed scanout artifacts; cause not
-     * isolated). Still dark: LEDC takes the pin over at duty 0. */
+    /* Run after the panel and touch: started earlier they caused scanout artifacts (cause not isolated).
+     * Still dark: LEDC takes the pin over at duty 0. */
     bl_init();       /* LEDC at 25 kHz (backlight.c) */
     settings_init(); /* the stored settings, before the UI builds the settings tile */
 
     lvgl_port_cfg_t port_config = ESP_LVGL_PORT_INIT_CONFIG();
     port_config.task_affinity = 1;
-    /* 8 KB overflowed on the bedside unit (same port, same LVGL: lv_color_over32 while rendering a swipe); 0.3.3
-     * ran 16 KB and the desk measured at most 7.6 KB used after an hour of use. This task also runs the debounced
+    /* 8 KB overflowed (lv_color_over32 while rendering a swipe); 16 KB was tried and at most 7.6 KB was used
+     * after an hour of use. This task also runs the debounced
      * NVS write of the brightness, so the stack stays in internal RAM (the default caps). */
     port_config.task_stack = 12288;
     ESP_ERROR_CHECK(lvgl_port_init(&port_config));
@@ -245,8 +245,8 @@ void app_main(void)
 
     lvgl_port_lock(0);
     /* The UI's long-lived objects and styles (~90 KB) go to PSRAM: malloc puts anything under
-     * CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL in internal RAM first, and the desk ran out of headroom there for LVGL's
-     * render scratch, the bounce buffers' neighbours and the stacks (0.3.2/0.3.3 artifacts). Only this build window
+     * CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL in internal RAM first, and internal RAM ran short there for LVGL's
+     * render scratch, the bounce buffers' neighbours and the stacks (scanout artifacts). Only this build window
      * prefers PSRAM; afterwards runtime allocations (render scratch, label text, animations) are internal-first
      * again. Nothing else allocates meanwhile: the LVGL task waits for this lock and the link has not started. */
     heap_caps_malloc_extmem_enable(0);

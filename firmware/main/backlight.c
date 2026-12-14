@@ -6,11 +6,9 @@
  *   - Changes fade monotonically: a 10 ms esp_timer steps the level from where it is to the target.
  *     That timer is the only writer of the LEDC registers, and it runs only while a fade is in progress
  *     (bl_set() starts it, the step that reaches the target stops it): no periodic ISR or critical
- *     section on core 0, where the RGB bounce-buffer ISR lives, while the level is steady (desk 0.3.3).
+ *     section on core 0, where the RGB bounce-buffer ISR lives, while the level is steady.
  *   - 100 % is the pin held high by the LEDC idle level (ledc_stop), so full brightness never emits PWM.
- * From bedside/main/backlight.c (same board; the owner tested 25 kHz there by ear and eye), plus the on-demand
- * timer and bl_dark(). BL_FREQ_HZ is the only place the frequency is set: try a new value on the bedside unit
- * before changing it here.
+ * 25 kHz was chosen by ear and eye. BL_FREQ_HZ is the only place the frequency is set.
  */
 #include <math.h>
 #include "driver/gpio.h"
@@ -81,7 +79,7 @@ static void step(void *arg)
     apply(bl_duty_for(now));
 }
 
-/* Before the panel starts (as 0.3.1 did): the pin low as a plain GPIO, so the backlight stays dark until
+/* Before the panel starts: the pin low as a plain GPIO, so the backlight stays dark until
  * bl_init() hands it to LEDC at duty 0 and the first frame fades it in. */
 void bl_dark(void)
 {

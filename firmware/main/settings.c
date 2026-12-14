@@ -1,12 +1,11 @@
 /**
- * The desk's stored settings, in NVS namespace "dash", one u8 key each (dash.h: setting_t):
+ * The stored settings, in NVS namespace "dash", one u8 key each (dash.h: setting_t):
  *   bright  backlight 5-100 % (perceptual, backlight.c), default 50
- *   gamesw  "Game auto-switch": to the gaming tab when a game starts, and back, default on (0.5.0)
- *   home    back to the clock after 1 min without touch, default off (0.4.0)
- *   sleep   dark while the PC is off ("Sleep with PC"), default on (0.4.0)
- * 0.4.0's `bomb` (the bomb overlay's switch) is retired since 0.5.0, when the bomb moved to the gaming tab: a stored
- * value stays in NVS, never read or written again (the card's place went to "Game auto-switch", a new key).
- * Written on change, debounced as in bedside/main/settings.c: each key is written once, SAVE_DEBOUNCE_MS after its
+ *   gamesw  "Game auto-switch": to the gaming tab when a game starts, and back, default on
+ *   home    back to the clock after 1 min without touch, default off
+ *   sleep   dark while the PC is off ("Sleep with PC"), default on
+ * The retired `bomb` key (an old bomb-overlay switch) may still be in NVS: it is never read or written.
+ * Written on change, debounced: each key is written once, SAVE_DEBOUNCE_MS after its
  * last change (a slider drag is one write). The write runs on the LVGL task (ui.c's tick), whose stack is in
  * internal RAM, as a flash write needs.
  */

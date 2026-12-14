@@ -1,16 +1,16 @@
 /**
- * Tile 1: two big buttons fed by `X`, centred below the top bar. Any PC's devices (0.4.0):
+ * Tile 1: two big buttons fed by `X`, centred below the top bar. Any PC's devices:
  *   Audio output: the current output's icon (headphones, speaker, monitor for HDMI/DP, Bluetooth) and name.
  *                 1-4 outputs: one chip each (the current one lit; names give way to icons from 3); more than 4: the
  *                 current one and "+N". A tap on the card = `CMD out` (the next one), on a chip = `CMD out <i>`
  *                 (that one), both shown at once and confirmed by the next `X`. One output: no hint, no chips;
  *                 none: "No audio output", dimmed.
  *   Mic:          live = light-grey microphone; muted = microphone-off, label and card border in T_HOT
- *                 (the one approved colour outside temperatures); tap = `CMD mic`, toggled optimistically. Its
+ *                 (the one colour used outside temperatures); tap = `CMD mic`, toggled optimistically. Its
  *                 name (chip) is the host's `micname`, "Microphone" without one; no mic: "No microphone", dimmed
  *                 ("<name> unplugged" under it when the host still names the one it expects).
  * Until the first `X` both buttons are dimmed and say "waiting for PC". The next `X` confirms or corrects.
- * The brightness slider that sat under them (0.3.2-0.3.4) is on the settings tile since 0.4.0 (ui_settings.c).
+ * The brightness slider is on the settings tile (ui_settings.c).
  */
 #include <stdint.h>
 #include <stdio.h>
