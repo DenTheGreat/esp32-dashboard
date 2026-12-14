@@ -198,6 +198,7 @@ g.post(state(rnd_phase="over", bomb="exploded"), 40.0)
 check("no calibration from a game-timed bomb", g.offsets == [] and g.take(40.0) == ["B clear exploded"])
 
 print("2. the HTTP listener")
+dash.GSI_REQUEST_TIMEOUT = 0.4  # the listener's per-request timeout, short for the stalled-client check
 g = dash.Gsi(port=0)
 g.start()
 if g.port in (0, LIVE_GSI_PORT):
@@ -223,7 +224,33 @@ took = (time.monotonic() - t0) * 1000
 check("a plant post: 200, the session wakes", status == 200 and bool(woke), "%d, %.1f ms" % (status, took))
 check("its B line", g.take(time.monotonic())[0].startswith("B planted "))
 check("wrong token: 403", post(state(token="x")) == 403)
+n_before = len(events)
 check("not JSON: 400", post(b"{nope") == 400)
+check("... the client's fault: nothing journalled", len(events) == n_before)
+real_post = g.post
+
+
+def broken_post(p, now):
+    raise KeyError("round")  # a bug in the state machine, not bad input
+
+
+g.post = broken_post
+check("a bug while handling a post: still 400", post(state()) == 400)
+post(state())
+post(state())
+errs = [e for e in events[n_before:] if e.startswith("gsi: error handling a post")]
+check("... journalled once, with the traceback, not once per post", len(errs) == 1 and "KeyError" in errs[0]
+      and "broken_post" in errs[0], len(errs))
+g.post = real_post
+check("the listener keeps serving afterwards", post(state(token="x")) == 403)
+stalled = socket.create_connection(("127.0.0.1", g.port), timeout=2)  # connects, then sends nothing
+stalled.sendall(b"POST / HTTP/1.1\r\nContent-Length: 100\r\n\r\n{")  # and a body that never completes
+t0 = time.monotonic()
+status = post(state(token="x"))
+took = time.monotonic() - t0
+stalled.close()
+check("a stalled client does not block the next post for long (request timeout)", status == 403 and took < 1.5,
+      "%d, %.2f s" % (status, took))
 lan = None
 try:
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -247,7 +274,7 @@ check("uri port = GSI_PORT", kv.get("uri") == "http://127.0.0.1:%d/" % LIVE_GSI_
 check("token = GSI_TOKEN", kv.get("token") == dash.GSI_TOKEN)
 check("heartbeat = GSI_HEARTBEAT", float(kv.get("heartbeat", 0)) == dash.GSI_HEARTBEAT)
 check("buffer 0, throttle 0.05", kv.get("buffer") == "0.0" and kv.get("throttle") == "0.05")
-check("only provider, map, round, phase_countdowns, and the own player's id/state/match stats (0.5.0)",
+check("only provider, map, round, phase_countdowns, and the own player's id/state/match stats",
       [k for k in ("provider", "map", "round", "phase_countdowns", "player_id", "player_match_stats", "player_state",
                    "bomb", "allplayers_id") if kv.get(k) == "1"] ==
       ["provider", "map", "round", "phase_countdowns", "player_id", "player_match_stats", "player_state"])

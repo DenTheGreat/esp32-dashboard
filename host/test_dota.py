@@ -285,7 +285,7 @@ evs2 = evs + [{"game_time": 2100 + PREGAME, "event_type": "aegis_picked_up", "pl
 g.post(post(clock=2102, ev=evs2), 4.0)
 check("aegis_denied: no Aegis", "ae" not in g.snapshot(4.0))
 
-# The game's own Roshan state, if a player gets it (live 14.11.2026: a player does not).
+# The game's own Roshan state, if a player gets it (a player does not).
 g = new()
 g.post(post(clock=1500, roshan=("respawn_base", 200)), 0.0)
 check("roshan_state respawn_base 200 s: earliest 28:20, latest 3:00 later", g.snapshot(0.0)["ro"] == [dota.ROSH_GAME, 1700, 1880])
@@ -379,7 +379,7 @@ g.post({"provider": {"appid": 570}, "auth": {"token": dota.DOTA_TOKEN},
         "events": [1, None, {"event_type": "roshan_killed"}]}, 4)
 check("junk values: no crash", g.snapshot(4) == {"st": "game"})
 
-print("3c. posts without a map in the middle of a match (live, 14.11.2026: 'Dota 2, not in a match' while playing)")
+print("3c. posts without a map in the middle of a match (they must not flip the view to 'not in a match' while playing)")
 events.clear()
 got = []
 g = new(ended=lambda game, m: got.append(m))
@@ -467,7 +467,7 @@ check("a Dota post with CS2's token: refused", gsi.post(post(token=dash.GSI_TOKE
 check("a CS2 post with Dota's token: refused", gsi.post(dict(cs2, auth={"token": dota.DOTA_TOKEN}), 12.0) is False)
 nopro = {k: v for k, v in cs2.items() if k != "provider"}
 nopro["map"] = dict(cs2["map"], name="workshop/123456/de_cache")
-check("no provider: CS2's, as before Dota; a workshop map by its last part",
+check("no provider: CS2's; a workshop map by its last part",
       gsi.post(nopro, 13.0) is True and gsi.map_name == "de_cache")
 gsi.post(cs2, 13.5)
 gsi.tick(44.0)  # CS2 last posted at 13.5, Dota at 11.0: both gone 30 s on
@@ -517,7 +517,7 @@ check("data: provider, map, player, hero, abilities, items, events",
        if kv.get(k) == "1"] == ["provider", "map", "player", "hero", "abilities", "items", "events"])
 
 print("7. the last match")
-WALL = [1794600000.0]  # Sun 15.11.2026 00:20 UTC; wall-clock time for the Dota tracker
+WALL = [1794600000.0]  # a Sunday 00:20 UTC; wall-clock time for the Dota tracker
 AT_RE = re.compile(r"^\d\d\.\d\d\.\d{4} \d\d:\d\d$")
 
 

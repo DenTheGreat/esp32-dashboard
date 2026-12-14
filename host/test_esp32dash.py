@@ -7,12 +7,12 @@ The daemon runs in this process (media, audio and weather stubbed out: no D-Bus,
 and scans a temporary directory that plays /dev/serial/by-path: each `*-port0` symlink points at the
 slave of a pty whose master is a fake board. A fake notices the daemon opening and closing its port,
 answers like the firmware does, and records every byte it is sent:
-  dash 0.3.2   says READY dash at boot and again every 3 s while the host is silent (with 0.4.0's heap and
-               rst= fields, which the daemon must not mind)
-  dash 0.3.1   says READY dash only at boot, so it is silent until reset
-  room         the bedside clock: READY room at boot (its 115200 console reads as garbage at 460800,
-               so the "silent" variant is what the real one looks like)
-`reset_on_open` fakes the board rebooting whenever the port opens (the 0.3.1 daemon's open did that).
+  dash         says READY dash at boot and again every 3 s while the host is silent (with heap and rst=
+               fields, which the daemon must not mind)
+  dash, old    says READY dash only at boot, so it is silent until reset
+  room         another project's board: READY room at boot (a board with a 115200 console reads as garbage
+               at 460800, so the "silent" variant is what such a board looks like)
+`reset_on_open` fakes the board rebooting whenever the port opens (what a host that toggles DTR and RTS on open would cause).
 A pty has no DTR/RTS, so the daemon's reset pulse is hooked here and reboots the fake instead.
 No real D-Bus either: the SIGTERM shutdown check reads faked systemd states (any real bus connection: exit 95), and
 nothing can reach the live daemon's CS2 port and so its journal (exit 98), nor 1.1.1.1 (exit 93: the connection health's
@@ -124,10 +124,10 @@ class Fake:
         threading.Thread(target=self._run, daemon=True).start()
 
     def banner(self):
-        if self.beacon and self.kind == "dash":  # a 0.4.0 READY line, heap and rst= fields included
-            return (b"READY dash 0.4.0-fake heap int=132283/90112 min=100252 psram=6139704 lvgl_stack_free=9648"
+        if self.beacon and self.kind == "dash":  # a READY line, heap and rst= fields included
+            return (b"READY dash fake heap int=132283/90112 min=100252 psram=6139704 lvgl_stack_free=9648"
                     b" rst=POWERON\n")
-        return ("READY %s %s\n" % (self.kind, "0.3.2-fake" if self.beacon else "0.3.1-fake")).encode()
+        return ("READY %s %s\n" % (self.kind, "fake" if self.beacon else "old-fake")).encode()
 
     def reboot(self):
         self.resets += 1
@@ -249,6 +249,9 @@ class StubWeather:
 
 
 class StubNet:
+    def __init__(self, target=None):
+        pass
+
     def start(self):
         pass
 
@@ -322,7 +325,7 @@ def main():
     front, back = Port(d, "7"), Port(d, "4")
     gsi = start_daemon(d, reset_silent=True)
 
-    print("\n1. bedside clock on the cable (READY room readable): opened once, never written, left alone")
+    print("\n1. another project's board on the cable (READY room readable): opened once, never written, left alone")
     room = Fake("room", "room", reset_on_open=True)
     front.plug(room)
     check("room said READY and was left alone", wait_for(lambda: any("left alone" in e for e in events), 6))
@@ -331,22 +334,22 @@ def main():
     check("room: zero bytes written", room.rx == b"", repr(room.rx[:40]))
     check("room: no reset pulse", "room" not in pulses)
 
-    print("\n2. cable to the desk (0.3.2: no reset on open, repeats READY): fed, no reset at all")
-    desk = Fake("desk-0.3.2", "dash", beacon=True)
+    print("\n2. cable to the desk (no reset on open, repeats READY): fed, no reset at all")
+    desk = Fake("desk-repeat", "dash", beacon=True)
     front.plug(desk)
     t = time.monotonic()
-    check("desk-0.3.2: fed (T first, then S lines)", wait_for(lambda: fed(desk), 9), "%.1f s" % (time.monotonic() - t))
-    check("desk-0.3.2: opened once, never reset", desk.opens == 1 and desk.resets == 0 and not pulses)
-    check("desk-0.3.2: its READY, rst= field and all, lands in the journal",
-          any("panel READY: READY dash 0.4.0-fake heap int=132283/90112" in e and e.endswith(" rst=POWERON")
+    check("desk-repeat: fed (T first, then S lines)", wait_for(lambda: fed(desk), 9), "%.1f s" % (time.monotonic() - t))
+    check("desk-repeat: opened once, never reset", desk.opens == 1 and desk.resets == 0 and not pulses)
+    check("desk-repeat: its READY, rst= field and all, lands in the journal",
+          any("panel READY: READY dash fake heap int=132283/90112" in e and e.endswith(" rst=POWERON")
               for e in events))
     n = len(desk.lines())
     time.sleep(3)
-    check("desk-0.3.2: still fed 3 s later", len(desk.lines()) > n)
-    check("desk-0.3.2: the connection health (N) once after its READY, then only on a change",
+    check("desk-repeat: still fed 3 s later", len(desk.lines()) > n)
+    check("desk-repeat: the connection health (N) once after its READY, then only on a change",
           desk.lines().count(b"N 23 0") == 1, desk.lines().count(b"N 23 0"))
 
-    print("\n3. cable back to the clock, silent this time (as the real one is at 460800): one reset, then left alone")
+    print("\n3. cable back to the other board, silent this time (a 115200 console read at 460800): one reset, then left alone")
     room2 = Fake("room-silent", "room", silent=True)
     front.plug(room2)
     check("room-silent: reset pulse after 5 s of silence", wait_for(lambda: "room-silent" in pulses, 12))
@@ -356,11 +359,11 @@ def main():
     check("room-silent: zero bytes written", room2.rx == b"", repr(room2.rx[:40]))
     check("room-silent: one pulse in total", pulses.count("room-silent") == 1)
 
-    print("\n4. desk still on 0.3.1 (READY only at boot): silent, one reset pulse, then fed")
-    old = Fake("desk-0.3.1", "dash")
+    print("\n4. a panel that says READY only at boot: silent, one reset pulse, then fed")
+    old = Fake("desk-boot-only", "dash")
     front.plug(old)
-    check("desk-0.3.1: fed after one pulse", wait_for(lambda: fed(old), 16) and pulses.count("desk-0.3.1") == 1)
-    check("desk-0.3.1: nothing written before its READY, then PWR on and T",
+    check("desk-boot-only: fed after one pulse", wait_for(lambda: fed(old), 16) and pulses.count("desk-boot-only") == 1)
+    check("desk-boot-only: nothing written before its READY, then PWR on and T",
           old.lines()[0] == b"PWR on" and old.lines()[1].startswith(b"T"))
 
     print("\n5. a board that reboots whenever the port opens (if the no-reset open did not work)")
@@ -369,7 +372,7 @@ def main():
     check("desk-reset-on-open: fed, no pulse", wait_for(lambda: fed(rr), 10) and "desk-reset-on-open" not in pulses)
     check("desk-reset-on-open: one open, one reboot", rr.opens == 1 and rr.resets == 1, "%d/%d" % (rr.opens, rr.resets))
 
-    print("\n6. two boards at once (clock on port 4, desk on port 7): the desk is fed, the clock left alone")
+    print("\n6. two boards at once (other board on port 4, desk on port 7): the desk is fed, the other board left alone")
     front.unplug()
     time.sleep(3)
     room3 = Fake("room-port4", "room", reset_on_open=True)
@@ -393,7 +396,7 @@ def main():
     check("bad node: 2-3 opens in 25 s", 2 <= len(tries) <= 3, "%d opens" % len(tries))
     os.unlink(bad)
 
-    print("\n8. --no-reset: the silent clock gets no pulse either")
+    print("\n8. --no-reset: the silent board gets no pulse either")
     start_daemon(d2, reset_silent=False)
     p2 = Port(d2, "7")
     room4 = Fake("room-noreset", "room", silent=True)
@@ -439,7 +442,7 @@ def main():
     check("defuse -> B clear defused", wait_for(lambda: b"B clear defused" in desk4.rx, 2))
     check("CS2 posting: G cs2 on the panel's port (no map name in these posts)", b"\nG cs2\n" in desk4.rx)
 
-    def dota_post(clock):  # Dota 2 on the same listener, told apart by provider.appid (0.5.0)
+    def dota_post(clock):  # Dota 2 on the same listener, told apart by provider.appid
         body = {"provider": {"name": "Dota 2", "appid": 570}, "auth": {"token": dash.dota.DOTA_TOKEN},
                 "map": {"matchid": "1", "clock_time": clock, "game_time": clock + 90, "daytime": True,
                         "game_state": "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS", "paused": False}}
@@ -455,7 +458,7 @@ def main():
                                      desk4.rx), 2))
     os.write(desk4.master, b"HEAP int=131000/120000 min=110000 psram=6000000 lvgl_stack_free=5000 up=5min"
                            b" rst=BROWNOUT fr=24/38/52ms iv=33/49/66ms n=812\n")
-    check("a HEAP line from the panel lands in the journal unchanged, rst= and the 0.5.0-rc5 frame times and all",
+    check("a HEAP line from the panel lands in the journal unchanged, rst= and the frame times and all",
           wait_for(lambda: any(e.endswith("] daemon: panel HEAP int=131000/120000 min=110000 psram=6000000"
                                           " lvgl_stack_free=5000 up=5min rst=BROWNOUT fr=24/38/52ms iv=33/49/66ms n=812")
                                for e in events), 2))
@@ -550,6 +553,37 @@ def main():
     except Exception as e:
         raised = type(e).__name__
     check("an error reply raises (unwrap_msg), so it counts as a failed check", raised == "DBusErrorResponse", raised)
+
+    print("\n11. T is resent when the UTC offset changes (DST), not only hourly")
+    CET, CEST = 3600, 7200
+    check("same offset, a minute after the last T: nothing due", not dash.t_due(60.0, 0.0, CET, CET))
+    check("same offset, an hour after: due", dash.t_due(dash.TIME_RESYNC, 0.0, CET, CET))
+    check("the offset changed (spring forward) a minute after the last T: due", dash.t_due(60.0, 0.0, CET, CEST))
+    check("the offset changed back (autumn): due", dash.t_due(60.0, 0.0, CEST, CET))
+    check("no T sent yet (offset unknown): due", dash.t_due(60.0, 0.0, None, CET))
+    real_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "Europe/Warsaw"
+    time.tzset()
+    try:
+        winter, summer = 1767225600, 1782864000  # 2026-01-01 and 2026-07-01 00:00 UTC
+        check("Europe/Warsaw really changes its offset between winter and summer",
+              (time.localtime(winter).tm_gmtoff, time.localtime(summer).tm_gmtoff) == (CET, CEST))
+        real_time = time.time
+        try:
+            time.time = lambda: winter
+            w = dash.t_line()
+            time.time = lambda: summer
+            s = dash.t_line()
+        finally:
+            time.time = real_time
+        check("T bakes the offset in: the same UTC second differs by the offset", (int(s[1:]) - summer) == CEST
+              and (int(w[1:]) - winter) == CET, repr((w, s)))
+    finally:
+        if real_tz is None:
+            del os.environ["TZ"]
+        else:
+            os.environ["TZ"] = real_tz
+        time.tzset()
 
     print("\n%s: %d failed" % ("FAILED" if fails else "all checks passed", len(fails)))
     for f in fails:

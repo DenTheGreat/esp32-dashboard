@@ -10,6 +10,10 @@
 # the fan reads "--". `--setup` has a watch step to find it. The panel shows pwm * 100 / 255.
 # cpu_fan = { chip = "nct6799", pwm = "pwm2" }
 
+# The host the connection-health indicator (the panel's top bar) pings; default 1.1.1.1. Use an IPv4 address or
+# a name that resolves to one.
+# ping_target = "9.9.9.9"
+
 # [gpu]
 # Default: an amdgpu with a fan (discrete), else NVIDIA (NVML), else the amdgpu with the most VRAM, else Intel.
 # pci = "0000:03:00.0"     # this card (lspci -D), or:

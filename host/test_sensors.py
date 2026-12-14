@@ -122,7 +122,7 @@ check("GPU override by PCI address: the APU, its missing fields null",
 intel_smt = tree(siblings(["0-1", "2-3", "4-5", "6-7"]))
 check("Intel-style adjacent siblings: 0 2 4 6 | 1 3 5 7",
       dash.Sensors(sys_root=intel_smt).thread_order(list(range(8))) == [0, 2, 4, 6, 1, 3, 5, 7])
-check("the owner's 7800X3D numbering (N, N+8): 0-7 | 8-15",
+check("a 7800X3D's numbering (N, N+8): 0-7 | 8-15",
       dash.Sensors(sys_root=tree(siblings(["%d,%d" % (i, i + 8) for i in range(8)]))).thread_order(list(range(16)))
       == list(range(16)))
 
@@ -330,13 +330,13 @@ st = {"calls": [], "sinks": OWNER_SINKS, "sources": OWNER_SOURCES, "muted": [OWN
 dash.Audio._pactl = staticmethod(fake_pactl(st))
 a = dash.Audio(config=OWNER_CFG)
 x = a._state()
-check("the owner's set: as today, plus the mic's name", x == {"out": 0, "outs": ["FiiO K5 Pro", "Onboard"],
+check("a typical set, plus the mic's name", x == {"out": 0, "outs": ["FiiO K5 Pro", "Onboard"],
       "icons": ["headphones", "speaker"], "mic": 1, "micname": "HyperX SoloCast"}, x)
 a.command("mic")
 check("mute toggles the SoloCast, never easyeffects_source",
       st["calls"][-1] == ("set-source-mute", OWNER_SOURCES[2]["name"], "toggle"))
 x = dash.Audio(config={})._state()
-check("the owner's PC with no config: the 3 hardware outputs, HDMI icon for the monitor, EasyEffects skipped",
+check("a PC with no config: the 3 hardware outputs, HDMI icon for the monitor, EasyEffects skipped",
       x["outs"] == ["Navi 48 HDMI/DP Audio Contro", "FiiO K5 Pro Analog Stereo", "Ryzen HD Audio Controller Ana"][:0]
       or (len(x["outs"]) == 3 and x["icons"] == ["hdmi", "speaker", "speaker"] and x["out"] == 1
           and all(len(o.encode()) <= 31 for o in x["outs"])), x)

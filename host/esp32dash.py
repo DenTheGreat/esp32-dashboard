@@ -1,9 +1,14 @@
 #!/usr/bin/python3
-"""Feed the ESP32 dashboard panel over USB serial with this PC's sensors and time.
+"""Feed the ESP32 dashboard panel over USB serial with this PC's sensors, time, media, weather and game state.
 
-Protocol: ../PROTOCOL.md. Sensor sources mirror ~/.config/waybar/scripts/*.sh.
-Stdlib + pyserial (+ jeepney for MPRIS media state) only; one process, one
-thread, no subprocesses.
+Protocol: ../PROTOCOL.md. Setup and configuration: ../README.md.
+
+The main thread scans the serial ports and runs one session per dash panel: once a second it sends the stats
+(`Sensors`: /proc, /sys, NVML), and it forwards media state (`Media`, MPRIS over D-Bus via jeepney) with cover art,
+audio controls (`Audio`, via `pactl`), weather (`Weather`, open-meteo) and connection health (`NetHealth`). A
+background thread runs the game state listener (`Gsi`, CS2 and Dota 2 on 127.0.0.1) and others do the network
+and D-Bus work. Needs pyserial; jeepney (media), numpy and scipy (the bomb's beep sync), and Pillow (cover art)
+are optional, and `--setup` writes the config interactively.
 """
 import argparse
 import base64
@@ -29,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
 import urllib.request
 import zlib
@@ -42,13 +48,13 @@ SCAN_GLOB = "/dev/serial/by-path/*-port0"
 CH340 = "1a86:7523"  # both panels; not the CH343 (55d3) of a bare ESP32-S3 dev board
 SCAN_EVERY = 2.0      # seconds between scans while no panel is being fed
 SETTLE = 1.0          # a new device node is left alone this long (enumeration, udev permissions)
-ID_WAIT = 5.0         # listen this long for a banner after opening (0.3.2+ says READY again every 3 s)
+ID_WAIT = 5.0         # listen this long for a banner after opening (the panel repeats READY every 3 s)
 RESET_WAIT = 6.0      # then, after the one reset pulse (boot to READY takes about 2 s)
 RETRY_MIN = 5.0       # backoff between two opens of the same device, doubling
 RETRY_MAX = 60.0
 LONG_SESSION = 30.0   # a session this long resets the backoff
 READY_RE = re.compile(rb"READY ([A-Za-z0-9_.-]+)")
-TIME_RESYNC = 3600.0  # resend T hourly
+TIME_RESYNC = 3600.0  # resend T hourly, and at once when the UTC offset changes (DST)
 ERR_EVERY = 10.0      # s: each kind of panel ERR line is journalled at most this often (with a count of the rest)
 MAX_S = 1023          # bytes allowed after the leading 'S'
 DISK_RE = re.compile(r"^(nvme\d+n\d+|sd[a-z])$")
@@ -589,8 +595,8 @@ ART_SIZE = 96         # cover art is sent as ART_SIZE x ART_SIZE RGB565-LE
 ART_CAP = 2 * 1024 * 1024   # max bytes fetched per image
 ART_CACHE = 8         # converted images kept in memory
 ART_RETRY = 30.0      # seconds before retrying a failed image
-# Serial link speed. Firmware 0.2.x runs at 115200; 0.3.0+ switches UART0 to 460800 after boot.
-# Change this together with the firmware flash (see PROTOCOL.md).
+# Serial link speed: the firmware switches UART0 to 460800 after boot. It must match the firmware's LINK_BAUD
+# (see PROTOCOL.md).
 LINK_BAUD = 460800
 SATA_TEMP_EVERY = 10.0   # s between SATA temperature reads (temps change slowly)
 SATA_HDD_ACTIVE = 60.0   # s: read a spinning disk's temp only if it had I/O this recently
@@ -1065,10 +1071,10 @@ class Audio:
 # If phase_countdowns ever does arrive, it is authoritative and every update re-syncs the panel.
 GSI_PORT = 3911             # 127.0.0.1 only; must match the cfg's uri
 GSI_TOKEN = "esp32dash-c4"  # must match the cfg's auth token; posts without it are refused
+GSI_REQUEST_TIMEOUT = 5.0   # s: a client that stalls mid-request is dropped (the listener serves one at a time)
 GSI_HEARTBEAT = 10.0        # the cfg's heartbeat: CS2 posts at least this often while running
 GSI_GONE = 3 * GSI_HEARTBEAT  # no post for this long during a plant: the game went away
 C4_MS = 40000               # mp_c4timer default; no gamemode cfg in the installed CS2 overrides it
-C4_MS_BY_MODE = {}          # map.mode -> ms, for a mode found to differ
 # Calibration: every explosion measures offset = C4 - (exploded arrival - planted arrival). Both events take the same
 # road, so a steady delivery delay cancels out; what is left is how late "planted" came compared with "exploded".
 # The countdown starts earlier by the median offset; the hints switch early by the spread around it.
@@ -1084,7 +1090,7 @@ GAME_ZERO_EARLY = 1.0       # s: phase_countdowns reaches 0 this long before the
 # Beep sync (optional: numpy + scipy). The C4 beeps on a fixed schedule from the real plant: t(n+1) = t(n) +
 # max(0.1 + 0.9 * (40 - t(n)) / 40, 0.15), the first beep at t = 0.667 s. c4audio.py (a child process while a bomb
 # ticks) hears them in CS2's own audio stream; fitted to the schedule, they put the detonation within ~10 ms, where
-# the plant report alone is off by up to 0.75 s. Constants measured from CS2's stream on 14.11.2026 (PROTOCOL.md).
+# the plant report alone is off by up to 0.75 s. The constants below were measured from CS2's stream (PROTOCOL.md).
 C4AUDIO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "c4audio.py")  # None: beep sync off
 BEEP_FIRST = 0.667          # s: the first beep's time in the schedule
 BEEP_TO_BOOM = 39.97        # s: first beep to the explosion sound's onset (4 rounds: 39.966-39.980)
@@ -1272,9 +1278,9 @@ def bomb_cal_load(path):
         return []
 
 
-# The last finished match per game (0.5.0): the gaming tab shows it while no game runs. Kept across restarts.
+# The last finished match per game: the gaming tab shows it while no game runs. Kept across restarts.
 LAST_MATCH_FILE = os.path.expanduser("~/.local/state/esp32dash/last_match.json")
-# Loss bonus per mode, from the installed CS2's own gamemode_*.cfg (14.11.2026): cash_team_loser_bonus and
+# Loss bonus per mode, from the installed CS2's own gamemode_*.cfg: cash_team_loser_bonus and
 # cash_team_loser_bonus_consecutive_rounds. The cap, mp_consecutive_loss_max, is in none of them: the engine default 4
 # (1400 + 4 * 500 = 3400, as widely documented). Next loss = base + step * min(consecutive_round_losses, CS2_LOSS_MAX),
 # taking map.team_*.consecutive_round_losses as the game's own loss counter (a win lowers it; assumed, not verified).
@@ -1351,7 +1357,9 @@ class Gsi:
         self.planted_at = None   # best estimate of the real plant time (monotonic); None = no bomb ticking
         self.arrival = None      # when "planted" arrived (for the calibration)
         self.from_game = False   # the game sent the countdown (phase_countdowns): no estimate involved
+        self.errors_seen = set()  # kinds of unexpected post() errors already journalled
         self.armed = False       # this match was seen without a bomb, so a "planted" is a fresh plant
+        self.said_unseen = False  # "bomb already planted when first seen" is journalled once per such plant
         self.plant_key = None    # (map phase, map round) at the plant: a change means the round is gone
         self.total_ms = C4_MS
         self.last_post = None
@@ -1384,6 +1392,16 @@ class Gsi:
         self.matches.put(game, summary)
         self._wake()  # the L line
 
+    def report_error(self, e):
+        """Journals an unexpected exception from post(), once per kind (type and raising line): a bug shows up
+        in the journal without a flood."""
+        tb = traceback.extract_tb(e.__traceback__)[-1]
+        key = (type(e).__name__, tb.filename, tb.lineno)
+        if key not in self.errors_seen and len(self.errors_seen) < 50:
+            self.errors_seen.add(key)
+            event("gsi: error handling a post, answered 400 (each kind is journalled once)\n"
+                  + "".join(traceback.format_exception(e)).rstrip())
+
     def _wake(self):
         try:
             os.write(self.wfd, b"!")
@@ -1395,12 +1413,22 @@ class Gsi:
         gsi = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            timeout = GSI_REQUEST_TIMEOUT  # a stalled client is dropped instead of blocking every other post
+
             def do_POST(self):
                 try:
-                    body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-                    ok = gsi.post(json.loads(body), time.monotonic())
-                except (ValueError, TypeError, AttributeError):
-                    ok = None
+                    p = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                except ValueError:  # not JSON, or a bad Content-Length
+                    p = None
+                except OSError:  # timed out or reset mid-request: no reply
+                    self.close_connection = True
+                    return
+                ok = None
+                if p is not None:
+                    try:
+                        ok = gsi.post(p, time.monotonic())
+                    except Exception as e:  # a bug in the state machine: journalled (once per kind), answered 400
+                        gsi.report_error(e)
                 self.send_response(200 if ok else 403 if ok is False else 400)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -1473,7 +1501,7 @@ class Gsi:
         if result == "exploded" and not self.from_game:
             self._calibrate(now)
         self.planted_at = None
-        self.armed = False  # until a round without a bomb is seen again
+        self.armed = self.said_unseen = False  # until a round without a bomb is seen again
         if result == "exploded":
             self.listen_until = now + BOOM_GRACE  # tick() stops it
         else:
@@ -1539,7 +1567,7 @@ class Gsi:
     def post(self, p, now):
         """One state post from the game. Returns False if it is not ours (wrong or no token)."""
         if isinstance(p, dict) and isinstance(p.get("provider"), dict) and p["provider"].get("appid") == dota.DOTA_APPID:
-            return self.dota.post(p, now)  # Dota 2; anything else is CS2's, as before Dota came
+            return self.dota.post(p, now)  # Dota 2; anything else is CS2's
         if not isinstance(p, dict) or not isinstance(p.get("auth"), dict) or p["auth"].get("token") != GSI_TOKEN:
             with self.lock:
                 if self.bad_token_at is None or now - self.bad_token_at >= 60:
@@ -1578,11 +1606,12 @@ class Gsi:
                     pass
             if self.planted_at is None:
                 if mp is None:
-                    self.armed = False
+                    self.armed = self.said_unseen = False
                 elif bomb is None:
                     self.armed = True  # a round without a bomb (yet): the next "planted" is a fresh plant
+                    self.said_unseen = False
                 elif bomb == "planted" and (self.armed or game_left is not None):
-                    self.total_ms = C4_MS_BY_MODE.get(mp.get("mode"), C4_MS)
+                    self.total_ms = C4_MS
                     self.arrival, self.plant_key, self.from_game = now, key, game_left is not None
                     if self.from_game:  # its 0 comes GAME_ZERO_EARLY before the detonation
                         self.planted_at = now - (self.total_ms / 1000 - game_left) + GAME_ZERO_EARLY
@@ -1595,9 +1624,9 @@ class Gsi:
                         self.margin()))
                     self._event("planted")
                     self._listen(now)
-                elif bomb == "planted" and self.armed is not None:
+                elif bomb == "planted" and not self.said_unseen:
                     event("bomb already planted when first seen: no timer (its plant time is unknown)")
-                    self.armed = None  # said once
+                    self.said_unseen = True
                 return True
             if game_left is not None:  # the game's own countdown: re-sync on every update, unless the beeps hold it
                 at = now - (self.total_ms / 1000 - game_left) + GAME_ZERO_EARLY
@@ -1795,7 +1824,7 @@ class Gsi:
 
     def planted_line(self, now):
         """B planted <ms since the plant> <C4 ms> <hint margin ms> <1 = the error is measured>
-        A negative calibration puts the plant a little in the future; panels up to 0.4.0 reject a negative <ms>
+        A negative calibration puts the plant a little in the future; the panel rejects a negative <ms>
         (ERR bomb, no timer), so that time goes into the fuse instead: same time left, ms never below 0."""
         ms, total = round((now - self.planted_at) * 1000), self.total_ms
         if ms < 0:
@@ -1930,8 +1959,8 @@ def build_weather(d):
     return line
 
 
-# Connection health (0.5.0-rc4): NET_TARGET probed from a worker thread, shown on the panel's top bar (`N` lines).
-NET_TARGET = "1.1.1.1"   # the only target (owner: no router)
+# Connection health: NET_TARGET probed from a worker thread, shown on the panel's top bar (`N` lines).
+NET_TARGET = "1.1.1.1"   # the default target; `ping_target` in the config overrides it
 NET_EVERY = 1.0          # s between ICMP echoes
 NET_TCP_EVERY = 2.0      # s between TCP connects to NET_TCP_PORT, the fallback when unprivileged ICMP is not allowed
 NET_TCP_PORT = 443
@@ -1953,12 +1982,14 @@ def icmp_allowed(path=PING_RANGE):
 
 
 class NetHealth:
-    """An unprivileged ICMP echo to NET_TARGET every NET_EVERY, or a timed TCP connect to NET_TCP_PORT every
-    NET_TCP_EVERY when ICMP is not allowed; the median RTT and loss % over the last NET_WINDOW probes. `pending()` has
-    an N line whenever they change meaningfully (PROTOCOL.md). One thread, no subprocess."""
+    """An unprivileged ICMP echo to the target (NET_TARGET unless the config's `ping_target` says otherwise) every
+    NET_EVERY, or a timed TCP connect to NET_TCP_PORT every NET_TCP_EVERY when ICMP is not allowed; the median RTT
+    and loss % over the last NET_WINDOW probes. `pending()` has an N line whenever they change meaningfully
+    (PROTOCOL.md). One thread, no subprocess."""
 
-    def __init__(self, sock=socket.socket, clock=time.monotonic, ping_range=PING_RANGE):
+    def __init__(self, sock=socket.socket, clock=time.monotonic, ping_range=PING_RANGE, target=None):
         self.sock, self.clock = sock, clock
+        self.target = target or NET_TARGET
         self.icmp = icmp_allowed(ping_range)
         self.echo_sock, self.seq = None, 0
         self.window = collections.deque(maxlen=NET_WINDOW)  # RTT in ms, None = lost
@@ -1995,7 +2026,7 @@ class NetHealth:
         self.seq = (self.seq + 1) & 0xffff
         t0 = self.clock()
         # Echo request; the kernel sets the identifier and the checksum on a ping socket.
-        s.sendto(struct.pack("!BBHHH", 8, 0, 0, 0, self.seq) + b"esp32dash", (NET_TARGET, 0))
+        s.sendto(struct.pack("!BBHHH", 8, 0, 0, 0, self.seq) + b"esp32dash", (self.target, 0))
         while True:  # a late reply to an earlier probe is skipped
             left = t0 + NET_TIMEOUT - self.clock()
             if left <= 0:
@@ -2011,7 +2042,7 @@ class NetHealth:
             s.settimeout(NET_TIMEOUT)
             t0 = self.clock()
             try:
-                s.connect((NET_TARGET, NET_TCP_PORT))
+                s.connect((self.target, NET_TCP_PORT))
             except ConnectionRefusedError:
                 pass  # a reset is an answer too
             return (self.clock() - t0) * 1000
@@ -2042,8 +2073,8 @@ class NetHealth:
             if not online:
                 self.off_at = now
             how = "ICMP" if self.icmp else "TCP :%d" % NET_TCP_PORT
-            event("net: %s online, %d ms, %d%% loss (%s)" % ((NET_TARGET,) + state + (how,)) if online else
-                  "net: %s offline, the last %d probes lost (%s)" % (NET_TARGET, NET_OFFLINE, how))
+            event("net: %s online, %d ms, %d%% loss (%s)" % ((self.target,) + state + (how,)) if online else
+                  "net: %s offline, the last %d probes lost (%s)" % (self.target, NET_OFFLINE, how))
 
     def pending(self, sent_ver):
         """(line, ver) if there is an N line newer than sent_ver, else None."""
@@ -2051,9 +2082,22 @@ class NetHealth:
         return (line, ver) if line and ver != sent_ver else None
 
 
+def ping_target():
+    """The config's `ping_target` (a host name or IPv4 address), or None for the default."""
+    t = CONFIG.get("ping_target")
+    return t.strip() if isinstance(t, str) and t.strip() else None
+
+
 def t_line():
     now = time.time()
     return "T%d" % int(now + time.localtime(now).tm_gmtoff)
+
+
+def t_due(now, last_t, last_off, off=None):
+    """Is a new T line due? Hourly, or when the local UTC offset (which T bakes in) has changed since the last one."""
+    if off is None:
+        off = time.localtime().tm_gmtoff
+    return now - last_t >= TIME_RESYNC or off != last_off
 
 
 def run_dry(sensors, once, audio, weather):
@@ -2137,9 +2181,9 @@ def device_id(path):
 def open_port(serial, port):
     """Opens without the reset pulse. Linux raises DTR and RTS together when the port opens (one
     ch341 control transfer), which the board's T1/T2 auto-reset ignores. pyserial then re-applies
-    ser.dtr and ser.rts one at a time; with both left at True that changes nothing. (Up to 0.3.1 they
-    were set to False: clearing DTR first left RTS asserted alone, which pulls EN low through T1, so
-    every open reset the board.) Closing drops both together (HUPCL): no reset either."""
+    ser.dtr and ser.rts one at a time; with both left at True that changes nothing. (Setting both to False
+    would clear DTR first and leave RTS asserted alone, which pulls EN low through T1, so every open
+    would reset the board.) Closing drops both together (HUPCL): no reset either."""
     ser = serial.Serial()
     ser.port = port
     ser.baudrate = LINK_BAUD
@@ -2153,7 +2197,7 @@ def open_port(serial, port):
 
 def pulse_reset(ser):
     """esptool's hard reset: RTS asserted alone pulls EN low (T1), DTR off keeps IO0 high, so the board
-    boots its app. Only for a board that stayed silent: a dash panel up to 0.3.1 says READY only at boot."""
+    boots its app. Only for a board that stayed silent: a panel that says READY only at boot would otherwise never be found."""
     ser.dtr = False
     ser.rts = True
     time.sleep(0.1)
@@ -2288,7 +2332,7 @@ def run_serial(sensors, ports, reset_silent=True, gsi=None):
     node goes away (unplugged, or the cable moved). Opens of the same board back off from RETRY_MIN."""
     import serial
     media = MediaSync(Media())
-    audio, weather, net = Audio(), Weather(), NetHealth()
+    audio, weather, net = Audio(), Weather(), NetHealth(target=ping_target())
     weather.start()
     net.start()
     if gsi is None:
@@ -2355,6 +2399,7 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi, net):
     errs = {}  # panel ERR kind -> [last journalled, how many since]
     next_s = time.monotonic()
     sent_g = sent_l = None  # the last G and L lines written (None: resend)
+    last_t, last_off, wver, nver = 0.0, None, 0, 0  # T: when and at which UTC offset; W and N versions sent
     while True:
         now = time.monotonic()
         # Drain input without blocking.
@@ -2385,12 +2430,12 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi, net):
                 if m and m.group(1) != b"dash":
                     raise Foreign(ln[m.start():].strip().decode("ascii", "replace"))
                 if m:
-                    # Every READY (after a reboot, or 0.3.2+ repeating it after 3 s without host lines)
+                    # Every READY (after a reboot, or the panel repeating it after 3 s without host lines)
                     # gets T and a full resend.
                     ln = ln[m.start():]
                     log("panel", "panel READY: " + ln.strip().decode("ascii", "replace"))
-                    ser.write(("PWR on\n" + t_line() + "\n").encode())  # the PC is on: wakes a dark panel (0.4.0+)
-                    last_t = time.monotonic()
+                    ser.write(("PWR on\n" + t_line() + "\n").encode())  # the PC is on: wakes a dark panel
+                    last_t, last_off = time.monotonic(), time.localtime().tm_gmtoff
                     next_s = last_t + 1
                     media.resync()
                     audio.force = True
@@ -2401,7 +2446,7 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi, net):
                     sent_g = sent_l = None  # the G and L lines, and a D or C line for the game (below)
                     gsi.dota.resync()
                     gsi.cs2_resync()
-                elif ln.startswith(b"HEAP "):  # the panel's memory every 5 min (0.3.4+): into the journal
+                elif ln.startswith(b"HEAP "):  # the panel's memory every 5 min: into the journal
                     event("panel " + ln.strip().decode("ascii", "replace"))
                 elif ln.startswith(b"ERR"):  # a line the panel rejected: journalled, each kind at most every ERR_EVERY
                     text = ln.strip().decode("ascii", "replace")
@@ -2423,7 +2468,7 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi, net):
                     elif cmd == "art":
                         media.resync()
                         next_s = time.monotonic()
-                    elif cmd == "rosh":  # the gaming tab's Roshan tap (0.5.0)
+                    elif cmd == "rosh":  # the gaming tab's Roshan tap
                         gsi.dota.command(cmd, time.monotonic())
             lines = []
         now = time.monotonic()
@@ -2439,7 +2484,7 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi, net):
         d = gsi.dota.line(now) if g == "G dota" else gsi.cs2_line(now) if g.startswith("G cs2") else None
         if d:
             ser.write((d + "\n").encode())
-        lm = gsi.matches_line()  # the last match of the running client's session (0.5.0)
+        lm = gsi.matches_line()  # the last match of the running client's session
         if lm != sent_l:
             ser.write((lm + "\n").encode())
             sent_l = lm
@@ -2455,9 +2500,9 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi, net):
             ser.write((n[0] + "\n").encode())
             nver = n[1]
         if now >= next_s:
-            if now - last_t >= TIME_RESYNC:
+            if t_due(now, last_t, last_off):
                 ser.write((t_line() + "\n").encode())
-                last_t = now
+                last_t, last_off = now, time.localtime().tm_gmtoff
             ser.write((s_line(sensors.snapshot()) + "\n").encode())
             m = media.line(now)
             if m:
@@ -2690,8 +2735,8 @@ def main():
                     help="device nodes to try (default %(default)s); only a board saying READY dash is fed")
     ap.add_argument("--port", help="try only this device node (still only fed if it says READY dash)")
     ap.add_argument("--no-reset", action="store_true",
-                    help="never pulse the reset of a board that stays silent (fine once every desk runs 0.3.2+, "
-                         "which repeats READY; a 0.3.1 desk is then never fed)")
+                    help="never pulse the reset of a board that stays silent (fine with current firmware, which "
+                         "repeats READY every 3 s; a panel that says READY only at boot is then never fed)")
     ap.add_argument("--dry-run", action="store_true", help="print S lines to stdout, no serial")
     ap.add_argument("--once", action="store_true", help="with --dry-run: print one snapshot and exit")
     ap.add_argument("--setup", action="store_true",

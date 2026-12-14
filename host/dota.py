@@ -1,4 +1,4 @@
-"""Dota 2 for the desk panel's gaming tab: game state integration (GSI) posts turned into `D` lines (PROTOCOL.md).
+"""Dota 2 for the panel's gaming tab: game state integration (GSI) posts turned into `D` lines (PROTOCOL.md).
 
 Dota posts its state as JSON to esp32dash.py's game state listener (127.0.0.1:3911, shared with CS2) per
 gamestate_integration_esp32dash_dota.cfg; Gsi hands a post here when provider.appid is 570. Every time in a D line is
@@ -10,20 +10,19 @@ libraries, antonpup/Dota2GSI (C#) and dota-gsi (Rust, whose tests hold payloads 
 gets every player's blocks keyed by team and player instead, and no local hero: then only the map timers show.
   map        clock_time, game_time, daytime, nightstalker_night, game_state, paused, matchid: in captured payloads.
              roshan_state ("alive" / "respawn_base" / "respawn_variable") and roshan_state_end_seconds: Dota2GSI's
-             schema only; a player does NOT get them (live, 14.11.2026).
+             schema only; a player does NOT get them.
   player     kills, deaths, assists, last_hits, denies, gold, gpm, xpm: captured. net_worth, hero_damage, hero_healing:
              Dota2GSI's schema, hero_damage also in captured spectator payloads (assumed for a player; journalled).
              Damage received or reduced: in no schema.
   hero       name, level, alive, respawn_seconds, buyback_cost, health, mana, ...: captured. Only the name is used
-             (the last match); HP, mana, abilities, items and buyback stay off the panel since 0.5.0-rc2 (owner: "I see
-             them in game"), though the cfg still subscribes abilities and items.
+             (the last match); HP, mana, abilities, items and buyback are deliberately not shown on the panel, though
+             the cfg still subscribes abilities and items.
   events     a list of {game_time, event_type, ...}: roshan_killed, aegis_picked_up, aegis_denied, courier_killed,
-             tip, bounty_rune_pickup: Dota2GSI's schema; a player DOES get roshan_killed and aegis_picked_up (live,
-             14.11.2026).
-  posts      single posts without `map` arrive mid-match (live, 14.11.2026): they keep the match (MAPLESS_GRACE).
+             tip, bounty_rune_pickup: Dota2GSI's schema; a player DOES get roshan_killed and aegis_picked_up.
+  posts      single posts without `map` arrive mid-match: they keep the match (MAPLESS_GRACE).
 Roshan, best source first: map.roshan_state; a roshan_killed event; the panel's "Killed" tap (`CMD rosh`). An event or
 a tap opens the respawn window [kill + min, kill + max] from dota_timers.toml, and the Aegis expiry (pickup + aegis).
-The last match (0.5.0): a match that reached "game" is summed up (`ended`, esp32dash.py's Matches) when it reaches
+The last match: a match that reached "game" is summed up (`ended`, esp32dash.py's Matches) when it reaches
 post-game (the result from map.win_team against player.team_name, both in captured payloads), or as "left" when Dota
 goes back to its menu, quits, or starts another match first.
 """
@@ -42,7 +41,7 @@ D_EVERY = 0.5                   # s: at most one D line this often
 D_MAX = 1023                    # bytes after the `D` (the panel's limit, as for S)
 CLOCK_SLACK = 1.5               # s: the panel's running clock may be this far off before a D line re-syncs it
 MAPLESS_GRACE = 15.0            # s: posts without `map` mid-match count as the menu only after this long without one
-                                # that has it (live, 14.11.2026: single map-less posts arrive in the middle of a match)
+                                # that has it (single map-less posts arrive in the middle of a match)
 ROUNDING = 1                    # s: an end time moving this little is GSI's whole-second rounding, not news
 TIMERS_MAX = 8                  # timers in the panel's grid
 LABEL_MAX = 15                  # bytes per timer label (the panel keeps 15)
@@ -253,7 +252,7 @@ class Dota:
 
     def _mapless(self, p, now):
         """A post without `map`. In a match it changes nothing until MAPLESS_GRACE has passed since the last post with
-        one (then it is the menu: _menu_check()); out of one, it is the menu as before."""
+        one (then it is the menu: _menu_check()); out of one, it is the menu."""
         keys = tuple(sorted(p))
         if keys not in self.keys_logged and len(self.keys_logged) < 20:
             self.keys_logged.add(keys)

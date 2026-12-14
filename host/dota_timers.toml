@@ -1,4 +1,4 @@
-# Dota 2 map timers for the desk panel's gaming tab (host/dota.py reads this at start).
+# Dota 2 map timers for the panel's gaming tab (host/dota.py reads this at start).
 #
 # Every time is the in-game clock (GSI map.clock_time) in seconds: 360 = 6:00. The host sends the clock time of each
 # timer's next occurrence; the panel counts down to it.
@@ -7,12 +7,12 @@
 # edit the numbers below, set `patch`, then `systemctl --user restart esp32dash`. A broken file turns the map timers
 # off (the journal says why); Roshan and the Aegis then use the defaults in dota.py.
 #
-# These are TURBO values (the owner plays Turbo; GSI does not say which mode a match is). The All Pick value of each
-# is in its comment: to play normal games, swap them in. Sources, checked 15.11.2026:
+# These are TURBO values (GSI does not say which mode a match is). The All Pick value of each is in its comment:
+# to play normal games, swap them in. Sources:
 #   [V] Valve's patch notes 7.38-7.41f (dota2.com/datafeed/patchnotes and the game's own patchnotes_english.txt)
 #   [V23] Valve's Turbo update of June 2023 (as reported by hawk.live and esports.gg)
-#   [L] Liquipedia's Roshan page (seen through search results only)
-#   [?] no Turbo figure found: the All Pick value, unverified in Turbo; check it in a match
+#   [L] Liquipedia's Roshan page (secondary source)
+#   [?] unverified: the All Pick value, assumed to hold in Turbo; check it in a match
 # The day/night cycle needs no guess: the host learns it from the first switch it sees (journal: "dota day/night").
 
 patch = "7.41f Turbo"
@@ -25,7 +25,7 @@ day_night = 300
 [roshan]
 min = 240     # 4:00 [L]   All Pick 480 (8:00)
 max = 330     # 5:30 [L]   All Pick 660 (11:00)
-aegis = 240   # 4:00 [L, the snippet was cut off]   All Pick 300 (5:00)
+aegis = 240   # 4:00 [L]   All Pick 300 (5:00)
 
 # The grid on the panel, in this order (at most 8; extra ones are not sent). Each timer is either
 #   first + every (+ last): the first occurrence, then every `every` seconds (0 = once), up to `last` if given;

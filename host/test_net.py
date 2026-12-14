@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Off-device test of esp32dash.py's connection health (NetHealth, 0.5.0-rc4) with fake sockets and a fake clock.
+"""Off-device test of esp32dash.py's connection health (NetHealth) with fake sockets and a fake clock.
 
     /usr/bin/python3 host/test_net.py          under a second; exit status 0 = all checks passed
 
@@ -11,6 +11,7 @@ test (exit 93) before the system call; section 0 proves that guard fires, in a f
 4. The rolling window: 30 probes.
 5. The TCP fallback: ping_group_range not covering our groups, or the ICMP socket refused; a refused connect is an
    answer, a timeout is lost; the 2 s cadence.
+6. The probe target: 1.1.1.1 by default, `ping_target` in the config overrides it (ICMP, TCP and the journal).
 """
 import collections
 import importlib.util
@@ -108,7 +109,7 @@ class FakeIcmp:
         return data
 
 
-def make(script, ping_range="0 2147483647", icmp_refused=False):
+def make(script, ping_range="0 2147483647", icmp_refused=False, target=None):
     """A NetHealth on fakes; returns it, its clock and the list of sockets it opened."""
     clock, opened = Clock(), []
     path = os.path.join(tempfile.mkdtemp(prefix="ping-range-"), "ping_group_range")
@@ -124,7 +125,7 @@ def make(script, ping_range="0 2147483647", icmp_refused=False):
             s = FakeTcp(clock, script)
         opened.append(s)
         return s
-    return dash.NetHealth(sock=sock, clock=clock, ping_range=path), clock, opened
+    return dash.NetHealth(sock=sock, clock=clock, ping_range=path, target=target), clock, opened
 
 
 def run(net, n):
@@ -319,6 +320,24 @@ def cadence(ping_range, rtt_ms):
 s1, s2 = cadence("0 2147483647", 30), cadence("1 0", 30)
 check("cadence: ICMP every 1 s, TCP every 2 s (the probe's time included)",
       len(s1) == 1 and abs(s1[0] - 0.97) < 1e-9 and len(s2) == 1 and abs(s2[0] - 1.97) < 1e-9, (s1, s2))
+
+print("6. the probe target")
+check("default target: 1.1.1.1", make(collections.deque())[0].target == "1.1.1.1" == dash.NET_TARGET)
+dash.CONFIG.clear()
+check("no ping_target in the config: default", dash.ping_target() is None)
+for bad in (5, "", "  ", ["9.9.9.9"]):
+    dash.CONFIG["ping_target"] = bad
+    check("ping_target %r is ignored" % (bad,), dash.ping_target() is None)
+dash.CONFIG["ping_target"] = " 192.0.2.7 "
+check("ping_target from the config, trimmed", dash.ping_target() == "192.0.2.7")
+dash.CONFIG.clear()
+net, clock, opened = make(collections.deque([12] + [None] * 5), target="192.0.2.7")
+run(net, 6)
+check("ICMP echo goes to the configured target", opened[0].sent[0][3] == ("192.0.2.7", 0), opened[0].sent)
+check("the journal names the configured target", any("net: 192.0.2.7 offline" in e for e in events), events[-1:])
+net, clock, opened = make(collections.deque([12]), ping_range="1 0", target="192.0.2.7")
+net.record(net.probe())
+check("the TCP fallback connects to the configured target", opened[0].addr == ("192.0.2.7", 443), opened[0].addr)
 
 print("\n%s: %d failed" % ("FAILED" if fails else "all checks passed", len(fails)))
 for f in fails:
