@@ -1,4 +1,4 @@
-/* The layout sweep (0.4.0), included by sim2.c: every screen through the realistic extremes of what it shows,
+/* The layout sweep, included by sim2.c: every screen through the realistic extremes of what it shows,
  * fed through the real protocol lines. For every frame, every visible text, icon and graphic (bars, sliders,
  * switches, images, small plain boxes) is rendered alone with lv_snapshot, so its real ink is known, then:
  *   overlap  no two inks touch where one of them is text or an icon (alpha >= 64 in both);
@@ -7,8 +7,8 @@
  *            ellipsizes, clips or scrolls (long mode) does that inside its own box, so its ink is checked the same.
  * Ranges are sampled at every distinct string width, not every value. Prints one line per screen; a failing frame is
  * saved as out/sweep_*.rgb565.
- * Menu navigation (0.5.0-rc8/rc9): picker frames collect the picker only (the opaque overlay hides the tiles). Slide
- * navigation (0.5.0-rc6; sim2_slide): the page dots, and mid-swipe frames that check overlaps only (their tiles cross
+ * Menu navigation: picker frames collect the picker only (the opaque overlay hides the tiles). Slide
+ * navigation (sim2_slide): the page dots, and mid-swipe frames that check overlaps only (their tiles cross
  * the screen edge by design).
  */
 #include <stdarg.h>
@@ -121,7 +121,7 @@ static void add_ink(lv_obj_t *o, bool text, bool arc)
     }
     k->cut = !lv_area_is_in(&k->ink, &k->vis, 0);
     /* A snapshot only shows what the label draws, so an icon glyph wider than its label's draw area looks fine in
-     * it: check the glyph's real ink from the font (the 0.4.0 fan-icon bug: advance 10.8 px, ink 17 px). */
+     * it: check the glyph's real ink from the font (a fan icon whose advance was 10.8 px but whose ink was 17 px). */
     k->glyph_cut = false;
     const lv_font_t *f = text ? lv_obj_get_style_text_font(o, 0) : NULL;
     if (f == &font_icon18 || f == &font_icon28 || f == &font_icon36 || f == &font_icon64 || f == &font_icon18x ||
@@ -357,7 +357,7 @@ static void sweep_stats(void)
         v.used = v.total * p / 100;
         feed_sv(&v);
         sweep_check("stats", 0, "%d %%", p);
-        if (p == 36) shot("v_cpu_fan_36"); /* the owner's report: "36 covers it" */
+        if (p == 36) shot("v_cpu_fan_36"); /* a fan icon wider than its label ("36" covered by it) */
     }
     for (int t = 0; t <= 110; t++) { /* every temperature */
         v = SV_BASE;
@@ -490,7 +490,7 @@ static void sweep_bar(void)
     }
     base = base0;
     feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0,\"micname\":\"HyperX SoloCast\"}");
-    /* The picker (0.5.0-rc8/rc9), opened by a swipe up from every page, with and without the gaming tab: its buttons,
+    /* The picker, opened by a swipe up from every page, with and without the gaming tab: its buttons,
      * names and icons inside their cards, nothing touching. */
     int gamesw = setting_get(SET_GAMESW);
     setting_set(SET_GAMESW, 0);
@@ -800,13 +800,13 @@ static void sweep_badge_dark(void)
     assert(dark);
     feed("PWR on");
     run(800);
-    assert(!dark && active_tile() == TILE_STATS); /* rc4: wakes on the tile it went dark on, top bar included */
+    assert(!dark && active_tile() == TILE_STATS); /* wakes on the tile it went dark on, top bar included */
     sweep_check("dark", 0, "wake");
     setting_set(SET_SLEEP, 0);
     run(1600);
 }
 
-/* The connection health (0.5.0-rc4) at its widest strings with every other slot at its widest (both rates, every weekday,
+/* The connection health at its widest strings with every other slot at its widest (both rates, every weekday,
  * the mic badge) on every tile but the clock, and through every distinct width of its two lines on the stats tile.
  * Runs last: the panel keeps an N until it reboots, so every frame before is the bar without one. The status slots
  * keep at least 7 px from the time's label (at the widest, "400 ms" with Wednesday's date, both widest rates and the

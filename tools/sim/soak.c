@@ -8,7 +8,7 @@
  *   uipsram   the UI built with the always-internal limit at 0 (heap_caps_malloc_extmem_enable(0) around
  *             ui_create, 16384 after), so its long-lived objects land in PSRAM and runtime allocations stay internal
  *   linkloss  the host goes silent for 12 s every 20 min (the stats tile goes stale: 40 % opacity layers)
- *   dota      a Dota 2 match on the gaming tab (0.5.0): `G dota`, then a D line every second (HP, mana, cooldowns,
+ *   dota      a Dota 2 match on the gaming tab: `G dota`, then a D line every second (HP, mana, cooldowns,
  *             Roshan, death and the timers changing), `D{}` between matches for a minute every 40 min
  *
  * The model of ESP-IDF's malloc with CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384 (heap_caps_malloc_default):
@@ -17,14 +17,13 @@
  *   - realloc of a block under 16 KB prefers internal, so a PSRAM block can move back in (heap_caps_realloc_default);
  *   - heap_caps_malloc(MALLOC_CAP_SPIRAM) always goes to PSRAM.
  * Internal RAM is one arena of <internal_bytes>: what the panel's heap holds for the UI and link after boot. Calibrated
- * on rc2: the UI's own footprint here (`./soak measure`) + the 42127 bytes the panel reported free at READY. Its
+ * on a real panel: the UI's own footprint here (`./soak measure`) + the 42127 bytes the panel reported free at READY. Its
  * allocator is TLSF-like: 4-byte header, 4-byte alignment, 16-byte minimum block, best fit, immediate coalescing.
  * LVGL uses the C library's malloc (CONFIG_LV_USE_STDLIB_MALLOC=1), so all of LVGL goes through this model; the task
  * stacks, driver buffers and IRAM code are not in it (they are fixed after boot).
  * The feed, per simulated second: an S line (16 threads, 8 drives, varying rates); every 5 s an M position update;
  * every 3 min a new track with a new 96x96 cover sent as AB/AD/AE (12 covers for 8 cache slots); X every 10 min;
- * W every 15 min; T every hour; a swipe to a neighbouring tile every `swipe_s` seconds (default 45; 6 tiles since
- * 0.5.0). */
+ * W every 15 min; T every hour; a swipe to a neighbouring tile every `swipe_s` seconds (default 45; 6 tiles). */
 #include <assert.h>
 #include <malloc.h>
 #include <stdarg.h>
@@ -437,7 +436,7 @@ int main(int argc, char **argv)
         if (s % 3600 == 0) feed("T1794576670");
         if (swipe_s > 0 && s % swipe_s == 0) {
             int t = active_tile();
-            swipe(t == 0 ? 1 : t == 5 ? -1 : rnd(2) ? 1 : -1); /* 6 tiles since 0.5.0 */
+            swipe(t == 0 ? 1 : t == 5 ? -1 : rnd(2) ? 1 : -1); /* 6 tiles */
         }
         run(1000);
         if (s % 900 == 0) {

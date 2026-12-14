@@ -13,7 +13,7 @@ space=$(empty) $(empty)
 LVOBJ=$(patsubst $(L)/%.c,obj/lv/%.o,$(LVSRC))
 sim2: $(LVOBJ) $(APPSRC) sweep.c $(F)/link.c $(F)/dash.h $(F)/ui_priv.h $(wildcard inc/*.h inc/*/*.h)
 	gcc $(CFLAGS) -o sim2 $(APPSRC) $(LVOBJ) -lm -lz -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free $(COSTWRAP)
-# The slide navigation (0.5.0-rc10, CONFIG_DASH_NAV_SLIDE; the menu is the default above): the same sources, one define.
+# The slide navigation (CONFIG_DASH_NAV_SLIDE; the menu is the default above): the same sources, one define.
 sim2_slide: $(LVOBJ) $(APPSRC) sweep.c $(F)/link.c $(F)/dash.h $(F)/ui_priv.h $(wildcard inc/*.h inc/*/*.h)
 	gcc $(CFLAGS) -DCONFIG_DASH_NAV_SLIDE=1 -o sim2_slide $(APPSRC) $(LVOBJ) -lm -lz -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free $(COSTWRAP)
 obj/lv/%.o: $(L)/%.c inc/lv_conf.h

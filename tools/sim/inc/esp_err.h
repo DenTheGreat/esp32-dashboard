@@ -1,6 +1,5 @@
 #pragma once
-/* Host stubs (copied from tools/sim-bedside): just enough ESP-IDF to compile the real
- * settings.c and backlight.c into the desk sim. */
+/* Host stubs: just enough ESP-IDF to compile the real settings.c and backlight.c into the sim. */
 typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL -1

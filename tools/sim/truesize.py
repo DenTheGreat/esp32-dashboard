@@ -1,4 +1,4 @@
-"""The gaming tab at the panel's true size, to judge legibility at desk distance (0.5.0-rc3).
+"""The gaming tab at the panel's true size, to judge legibility at desk distance.
 
     python3 truesize.py out        writes out/truesize_sheet.png (120 dpi) from the sim's renders
 

@@ -1,7 +1,7 @@
-/* Host renderer for the dash UI (0.5.0): draws tiles into a 480x480 RGB565 buffer and dumps raw frames.
+/* Host renderer for the dash UI: draws tiles into a 480x480 RGB565 buffer and dumps raw frames.
  * link.c is compiled in (host stubs in inc/), so real protocol lines go through the firmware's parser.
- * backlight.c and settings.c are linked too, against the LEDC, NVS and esp_timer fakes below (as
- * tools/sim-bedside does): boot fade-in, the brightness slider, its debounced NVS write and the reboot.
+ * backlight.c and settings.c are linked too, against the LEDC, NVS and esp_timer fakes below: boot fade-in,
+ * the brightness slider, its debounced NVS write and the reboot.
  *   SIM_BRIGHT=30 ./sim2   boots with 30 % already stored, renders the settings tile and exits. */
 #include <stdarg.h>
 #include <stdio.h>
@@ -16,7 +16,7 @@
 #include "esp_timer.h"
 #include "nvs.h"
 void ui_mic_badge(bool muted); /* ui_priv.h */
-/* The navigation style (0.5.0-rc10, ui_priv.h): `make sim2` = menu (the default), `make sim2_slide` builds everything
+/* The navigation style (ui_priv.h): `make sim2` = menu (the default), `make sim2_slide` builds everything
  * with -DCONFIG_DASH_NAV_SLIDE=1. Only the navigation tests differ; every other test runs in both. */
 #if defined(CONFIG_DASH_NAV_SLIDE) && CONFIG_DASH_NAV_SLIDE
 #define NAV_SLIDE 1
@@ -43,8 +43,8 @@ int64_t esp_timer_get_time(void) { return (int64_t)now_ms * 1000; }
 /* Heap accounting (linked with --wrap=malloc,calloc,realloc,free): what ui_create() and the first frame
  * allocate, split at the desk's CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL (16384): smaller blocks go to internal
  * RAM first, larger ones to PSRAM. live_* follow the blocks still allocated (usable sizes). Pointers are 8
- * bytes here; a -m32 build (all of LVGL rebuilt with -m32 too) is closer to the device: 0.3.2 measured 77 KB
- * live in small blocks there, against 110 KB in this 64-bit build (13.11.2026). */
+ * bytes here; a -m32 build (all of LVGL rebuilt with -m32 too) is closer to the device: it measured 77 KB
+ * live in small blocks there, against 110 KB in this 64-bit build. */
 void *__real_malloc(size_t n);
 void *__real_calloc(size_t n, size_t s);
 void *__real_realloc(void *p, size_t n);
@@ -79,7 +79,7 @@ int sim_gpio38 = -1;
 /* The backlight's fade timer (the only esp_timer here) runs only while a fade is in progress. */
 static bool bl_timer_running(void) { return n_timers == 1 && timers[0].period_ms != 0; }
 
-/* ---------- NVS: one namespace, values kept as strings (from tools/sim-bedside) ---------- */
+/* ---------- NVS: one namespace, values kept as strings ---------- */
 int sim_nvs_commits;
 static struct { char key[16]; char val[80]; bool used; } kv[8];
 static int kv_find(const char *k) { for (int i = 0; i < 8; i++) if (kv[i].used && !strcmp(kv[i].key, k)) return i; return -1; }
@@ -98,7 +98,7 @@ static esp_err_t get_int(const char *k, long *v) { const char *s = sim_nvs_str(k
 esp_err_t nvs_get_u8(nvs_handle_t h, const char *k, uint8_t *v) { long x; esp_err_t e = get_int(k, &x); if (!e) *v = (uint8_t)x; return e; }
 esp_err_t nvs_set_u8(nvs_handle_t h, const char *k, uint8_t v) { char b[8]; snprintf(b, sizeof b, "%d", v); return kv_set(k, b); }
 
-/* ---------- LEDC (from tools/sim-bedside) ---------- */
+/* ---------- LEDC ---------- */
 int sim_duty = -1, sim_held_high, sim_ledc_freq, sim_ledc_bits;
 static int pending_duty;
 esp_err_t ledc_timer_config(const ledc_timer_config_t *c) { sim_ledc_freq = c->freq_hz; sim_ledc_bits = c->duty_resolution; return ESP_OK; }
@@ -117,7 +117,7 @@ static int duty_log[8192], duty_n;
 static void run(int ms);
 static uint32_t tick_cb(void) { return now_ms; }
 static int tx, ty; static bool tdown;
-enum { TILE_SETTINGS, TILE_CONTROLS, TILE_CLOCK, TILE_STATS, TILE_WEATHER, TILE_GAMING, TILE_COUNT }; /* ui.c's order (0.5.0) */
+enum { TILE_SETTINGS, TILE_CONTROLS, TILE_CLOCK, TILE_STATS, TILE_WEATHER, TILE_GAMING, TILE_COUNT }; /* ui.c's order */
 static void touch_read(lv_indev_t *i, lv_indev_data_t *d) { d->point.x = tx; d->point.y = ty; d->state = tdown ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED; }
 static lv_obj_t *tv(void) { return lv_obj_get_child(lv_screen_active(), 0); }
 static int active_tile(void) { return lv_obj_get_index(lv_tileview_get_tile_active(tv())); }
@@ -368,7 +368,7 @@ static void at_level(int pct)
 #define SLIDER_Y (40 + 32)                        /* the brightness card (settings tile): y 40, 64 high */
 #define SLIDER_X(p) (81 + ((p) - 5) * 288 / 95)   /* its track: x 81..369 for 5..100 % */
 
-/* Brightness (0.3.2): the slider sets the backlight live (monotonic, no swipe), one NVS write per adjustment,
+/* Brightness: the slider sets the backlight live (monotonic, no swipe), one NVS write per adjustment,
  * the stored value comes back on the next boot. */
 static void brightness_test(void)
 {
@@ -447,7 +447,7 @@ static void brightness_test(void)
     printf("brightness tests ok\n");
 }
 
-/* ---------- CS2 bomb countdown on the gaming tab (`B` lines; an overlay over every tile before 0.5.0) ---------- */
+/* ---------- CS2 bomb countdown on the gaming tab (`B` lines) ---------- */
 static lv_obj_t *gaming(void) { return lv_obj_get_child(tv(), TILE_GAMING); }
 static lv_obj_t *bomb_ov(void) /* the bomb view: the gaming tile's last child, built at boot */
 {
@@ -484,7 +484,7 @@ static void bomb_expect(const char *s, const char *t, const char *hint)
 }
 
 /* Countdown on the panel's own clock; the hints switch early by the margin (rounded up to tenths); results for 3 s.
- * 0.5.0: only on the gaming tab, in place of the CS2 view; nothing switches tiles, and swipes go through. */
+ * Only on the gaming tab, in place of the CS2 view; nothing switches tiles, and swipes go through. */
 static void bomb_test(void)
 {
     feed("G cs2 de_mirage");
@@ -501,7 +501,7 @@ static void bomb_test(void)
 #if NAV_SLIDE
     shot("o0_bomb_sliding_in"); /* "Game auto-switch" (on): the stats tile with nothing over it, sliding away */
 #else
-    shot("o0_bomb_cut_in"); /* "Game auto-switch" (on): already on the gaming tab (0.5.0-rc8: a cut) */
+    shot("o0_bomb_cut_in"); /* "Game auto-switch" (on): already on the gaming tab (a cut) */
 #endif
     run(940);
     assert(active_tile() == TILE_GAMING);
@@ -568,7 +568,7 @@ static void bomb_test(void)
     printf("bomb on the gaming tab ok\n");
 }
 
-/* ---------- the settings tile (0.4.0; 0.5.0: "Game auto-switch" in the bomb switch's place) ---------- */
+/* ---------- the settings tile ---------- */
 #define GAMESW_CARD_Y 146 /* the game auto-switch card: y 112..180 */
 #define HOME_CARD_Y 222   /* the back-to-clock card: y 188..256 */
 #define SLEEP_CARD_Y 298  /* the sleep-with-PC card: y 264..332 */
@@ -598,7 +598,7 @@ static bool switch_on(int y) { return lv_obj_has_state(switch_in(y), LV_STATE_CH
 static const char *info_text(int item) { return lv_label_get_text(lv_obj_get_child(settings_card(INFO_CARD_Y), 1 + 2 * item)); }
 
 /* Pixels of the last frame that are not neutral grey: R5 == B5, and G6 within 2 of 2 * R5. LVGL's RGB565 blending
- * rounds anti-aliased text up to 2 green steps off (rc1's controls tile has 259 such pixels, and none with
+ * rounds anti-aliased text up to 2 green steps off (the controls tile has 259 such pixels, and none with
  * R5 != B5); a blue, cyan or purple tint always shows as B5 != R5. */
 static int non_grey_pixels(void)
 {
@@ -653,7 +653,7 @@ static int ms_until_clock(int max_ms)
 
 static bool has_text(lv_obj_t *obj, const char *text);
 
-/* Defaults, the three switches (taps on the card and on the switch, NVS, reboot), 0.4.0's retired "bomb" key, back to
+/* Defaults, the three switches (taps on the card and on the switch, NVS, reboot), the retired "bomb" key, back to
  * clock (timing, touches, a live game on the gaming tab counting as activity), the info card. Leaves game auto-switch
  * on, home off, sleep off. */
 static void settings_test(void)
@@ -681,7 +681,7 @@ static void settings_test(void)
     shot("p1_settings_defaults");
     settings_grey_test("auto-switch on, home off, sleep on");
 
-    /* 0.4.0's "bomb" key, stored off: ignored and left alone; the bomb still shows on the gaming tab. */
+    /* The retired "bomb" key, stored off: ignored and left alone; the bomb still shows on the gaming tab. */
     kv_set("bomb", "0");
     settings_init();
     assert(setting_get(SET_GAMESW) == 1 && setting_get(SET_HOME) == 0 && setting_get(SET_SLEEP) == 1);
@@ -723,7 +723,7 @@ static void settings_test(void)
 #if NAV_SLIDE
     assert(lv_obj_get_scroll_x(tv()) != TILE_CLOCK * 480); /* sliding, not jumping */
 #else
-    assert(lv_obj_get_scroll_x(tv()) == TILE_CLOCK * 480); /* 0.5.0-rc8: a cut, no slide */
+    assert(lv_obj_get_scroll_x(tv()) == TILE_CLOCK * 480); /* a cut, no slide */
 #endif
     run(600); assert(lv_obj_get_scroll_x(tv()) == TILE_CLOCK * 480 && active_tile() == TILE_CLOCK);
     run(120000); assert(active_tile() == TILE_CLOCK); /* the clock itself: nothing happens */
@@ -783,7 +783,7 @@ static void settings_test(void)
 
 static int readies(void);
 
-/* "Sleep with PC" (0.4.0): `PWR off`, or 60 s without a host line, makes the panel dark: backlight to duty 0 (the pin
+/* "Sleep with PC": `PWR off`, or 60 s without a host line, makes the panel dark: backlight to duty 0 (the pin
  * low, no PWM, the fade timer stopped), nothing redrawn, touch ignored, READY still repeating. Any other host line wakes
  * it on the clock tile, the light fading in only after that tile is drawn. Off, neither darkens it. Leaves sleep off. */
 static void dark_test(void)
@@ -890,7 +890,7 @@ static void ready_again_test(void)
            count("ms n=") == 2);
 }
 
-/* `th` (0.3.3): numbers clamped to 0..100, anything else (null, text, negative) = -1, at most CPU_TH_MAX kept. */
+/* `th`: numbers clamped to 0..100, anything else (null, text, negative) = -1, at most CPU_TH_MAX kept. */
 static void threads_parse_test(void)
 {
     static const char j[] = "{\"cpu\":{\"load\":5,\"th\":[null,\"x\",150,-5,33.6,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14]}}";
@@ -997,7 +997,7 @@ static void threads_render_test(void)
     printf("thread counts ok\n");
 }
 
-/* The controls tile on any PC (0.4.0): 0, 1, 2, 3 and 5 outputs (chips, icons, "+N"), no mic; a chip tap sends
+/* The controls tile on any PC: 0, 1, 2, 3 and 5 outputs (chips, icons, "+N"), no mic; a chip tap sends
  * `CMD out <i>`. */
 static void audio_renders(void)
 {
@@ -1096,7 +1096,7 @@ static void arc_gap_test(const char *when)
 }
 
 
-/* ---------- the gaming tab (0.5.0): `G` and `D` lines ---------- */
+/* ---------- the gaming tab: `G` and `D` lines ---------- */
 static void feed_dota(int clock, const char *extra) /* a D line in a match at `clock`, plus `extra` fields */
 {
     char line[1200];
@@ -1240,7 +1240,7 @@ static void contrast_check(lv_obj_t *g)
 }
 
 #if !NAV_SLIDE
-/* ---------- 0.5.0-rc8/rc9: the page picker (a swipe up opens it), instant swipe cuts, no click from a drag ---------- */
+/* ---------- the page picker (a swipe up opens it), instant swipe cuts, no click from a drag ---------- */
 static lv_obj_t *nav_picker(void) { return lv_obj_get_child(lv_screen_active(), 1); }
 static bool picker_open(void) { return !lv_obj_is_hidden(nav_picker()); }
 static lv_obj_t *pick_btn(int t) { return lv_obj_get_child(nav_picker(), t); }
@@ -1285,7 +1285,7 @@ static int picker_expect(int cur, bool gaming_there)
     int n = 0, lit = 0;
     for (int t = 0; t < TILE_COUNT; t++) {
         lv_obj_t *b = pick_btn(t);
-        assert(!lv_obj_is_hidden(b)); /* every page has its button; Gaming greyed out without a game (0.5.0-rc9) */
+        assert(!lv_obj_is_hidden(b)); /* every page has its button; Gaming greyed out without a game */
         bool there = t != TILE_GAMING || gaming_there;
         lv_area_t c;
         lv_obj_get_coords(b, &c);
@@ -1318,7 +1318,7 @@ static void nav_test(void)
     setting_set(SET_GAMESW, 1);
     feed("G none"); feed(S_REAL); feed(W_REAL); run(1000);
 
-    /* Nothing at the bottom (0.5.0-rc9): the screen holds the tileview and the hidden picker only. */
+    /* Nothing at the bottom: the screen holds the tileview and the hidden picker only. */
     assert(lv_obj_get_child_count(lv_screen_active()) == 2 && !picker_open());
 
     /* Open from the clock (a swipe up): 5 pages to pick (no game: Gaming greyed out), the clock highlighted; a tap on
@@ -1397,7 +1397,7 @@ static void nav_test(void)
     picker_close(); assert(!picker_open());
     printf("nav: swipe cuts and edges ok\n");
 
-    /* A swipe from bottom to top opens the picker (0.5.0-rc9), on any page; started on a button it does not click it. */
+    /* A swipe from bottom to top opens the picker, on any page; started on a button it does not click it. */
     for (int t = TILE_SETTINGS; t <= TILE_WEATHER; t++) {
         tile(t); sim_tx_log[0] = 0;
         int y0 = t == TILE_CONTROLS ? 360 : 450; /* the controls tile: from on the mic card */
@@ -1450,9 +1450,9 @@ static void nav_test(void)
 
 #endif /* !NAV_SLIDE */
 
-/* rc5: the swipe frame times since the last HEAP line (ui_frame_stats()), then a fresh window. Runs after every render
- * the pixel diff against rc4 compares (the last thing before "done"), so their timeline (the media title's marquee,
- * the clock) is rc4's. Sim time stands still
+/* The swipe frame times since the last HEAP line (ui_frame_stats()), then a fresh window. Runs after every render
+ * (the last thing before "done"), so the renders' timeline (the media title's marquee, the clock) is not shifted by
+ * its swipes. Sim time stands still
  * while a frame renders (fr 0 ms), so frames come one refresh period (LV_DEF_REFR_PERIOD, 15 ms) apart. */
 static void frame_stats_test(void)
 {
@@ -1468,7 +1468,7 @@ static void frame_stats_test(void)
 #if NAV_SLIDE
     assert(n >= 10 && p50 == 0 && mx == 0 && i50 == 15 && i95 == 15 && imx == 15); /* the drag and the settle */
 #else
-    /* 0.5.0-rc8: a swipe is a cut, one frame (fr = its render; no back-to-back frames, so no intervals). */
+    /* A swipe is a cut, one frame (fr = its render; no back-to-back frames, so no intervals). */
     assert(n == 1 && p50 == 0 && mx == 0 && i50 == 0 && imx == 0);
 #endif
     ui_frame_stats(fr, sizeof fr);
@@ -1481,7 +1481,7 @@ static void frame_stats_test(void)
 #if NAV_SLIDE
 static int pages_shown(void) /* the page dots on screen */
 {
-    lv_obj_t *row = lv_obj_get_child(lv_screen_active(), 1); /* after the tileview (rc5: no bar above it) */
+    lv_obj_t *row = lv_obj_get_child(lv_screen_active(), 1); /* after the tileview (no bar above it) */
     int n = 0;
     assert(lv_obj_get_child_count(row) == TILE_COUNT);
     for (uint32_t i = 0; i < lv_obj_get_child_count(row); i++) n += !lv_obj_is_hidden(lv_obj_get_child(row, (int32_t)i));
@@ -1621,7 +1621,7 @@ static void gaming_test(void)
 
 /* "Game auto-switch" (default on) and the tab coming and going with the game client: CS2 starting slides there; a
  * match ending stays; the client going away slides back and hides the tab; a swipe away sticks; a bomb comes and goes;
- * a Dota match going in progress; off, nothing slides in (and a tab that goes from under the owner still slides out);
+ * a Dota match going in progress; off, nothing slides in (and a tab that goes from under the user still slides out);
  * 500 appear/hide cycles leave the heap as it was. */
 static void auto_switch_test(void)
 {
@@ -1639,7 +1639,7 @@ static void auto_switch_test(void)
     shot("z0_auto_switch_sliding");
     run(900); assert(active_tile() == TILE_GAMING && lv_obj_get_scroll_x(tv()) == TILE_GAMING * 480);
 #else
-    feed("G cs2 de_mirage"); /* CS2 starts: the tab appears and the panel cuts there at once (0.5.0-rc8: no slide) */
+    feed("G cs2 de_mirage"); /* CS2 starts: the tab appears and the panel cuts there at once (no slide) */
     assert(active_tile() == TILE_GAMING && lv_obj_get_scroll_x(tv()) == TILE_GAMING * 480 && pages_shown() == 6);
     run(100);
     shot("z0_auto_switch_cut");
@@ -1680,7 +1680,7 @@ static void auto_switch_test(void)
     feed("G none"); run(1000); assert(active_tile() == TILE_CLOCK && lv_obj_is_hidden(g)); /* gone while elsewhere */
     printf("auto-switch: bomb in and out ok\n");
 
-    /* Dota (0.5.0-rc6): the client connecting slides there, as CS2; the match going in progress changes nothing then;
+    /* Dota: the client connecting slides there, as CS2; the match going in progress changes nothing then;
      * its end stays, the client's end returns. */
     tile(TILE_CONTROLS);
     feed("G dota"); feed("D{}"); run(1000);
@@ -1700,7 +1700,7 @@ static void auto_switch_test(void)
     feed("G none"); run(1000); assert(active_tile() == TILE_WEATHER && lv_obj_is_hidden(g));
     printf("auto-switch: Dota connect and match ok\n");
 
-    /* Off: nothing slides in; the tab still comes and goes, and slides the owner out (to weather) when it goes. */
+    /* Off: nothing slides in; the tab still comes and goes, and slides the user out (to weather) when it goes. */
     tile(TILE_SETTINGS);
     toggle(GAMESW_CARD_Y, 120);
     assert(setting_get(SET_GAMESW) == 0);
@@ -1732,10 +1732,10 @@ static void auto_switch_test(void)
     printf("game auto-switch ok\n");
 }
 
-/* The top bar's connection health (0.5.0-rc4, `N`) on the stats tile: absent (no N yet, as with an older host: the link
+/* The top bar's connection health (`N`) on the stats tile: absent (no N yet, as with an older host: the link
  * dot instead), fine, amber, red and offline, each rendered; the thresholds; malformed lines; the dot again while the
  * link is stale. Runs after every other test (from layout_sweep()): the panel keeps an N until it reboots. */
-static lv_obj_t *tile_bar(void) /* the active tile's top bar (rc5: each tile's first child; time, then the slots) */
+static lv_obj_t *tile_bar(void) /* the active tile's top bar (each tile's first child; time, then the slots) */
 {
     return lv_obj_get_child(lv_tileview_get_tile_active(tv()), 0);
 }
@@ -1745,7 +1745,7 @@ static lv_obj_t *bar_slots(int i) /* ui_bar.c's slots in build order: rates, pil
     return lv_obj_get_child(lv_obj_get_child(tile_bar(), 1), i);
 }
 
-/* rc5: every bar instance gets every update, but one on a tile off the screen must not invalidate anything (LVGL's
+/* Every bar instance gets every update, but one on a tile off the screen must not invalidate anything (LVGL's
  * lv_inv_area, wrapped: Makefile COSTWRAP). On the stats tile all invalidation lies inside its own bar; on the clock
  * tile (no ping slot, every full bar off the screen) an N line invalidates nothing at all. */
 static bool inv_log;
@@ -1828,7 +1828,7 @@ static void ping_test(void)
 
 #include "sweep.c"
 
-/* Draw cost per frame (0.5.0-rc5), `SIM_DRAWCOST=1 ./sim2`: what LVGL's software renderer executes for one full frame
+/* Draw cost per frame, `SIM_DRAWCOST=1 ./sim2`: what LVGL's software renderer executes for one full frame
  * of each tile at rest and of each swipe between neighbours (25/50/75 %), with the same feed for every build. The
  * renderer's entry points are wrapped (Makefile: --wrap=lv_draw_sw_*), so each draw task is counted with the pixels
  * it covers inside its clip, and timed on the host; a layer that needs its own buffer (an ARGB8888 intermediate:
