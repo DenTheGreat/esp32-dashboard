@@ -15,7 +15,8 @@ answers like the firmware does, and records every byte it is sent:
 `reset_on_open` fakes the board rebooting whenever the port opens (the 0.3.1 daemon's open did that).
 A pty has no DTR/RTS, so the daemon's reset pulse is hooked here and reboots the fake instead.
 No real D-Bus either: the SIGTERM shutdown check reads faked systemd states (any real bus connection: exit 95), and
-nothing can reach the live daemon's CS2 port and so its journal (exit 98).
+nothing can reach the live daemon's CS2 port and so its journal (exit 98), nor 1.1.1.1 (exit 93: the connection health's
+probe thread is stubbed with a fixed N line).
 Swapping the one USB cable = removing a symlink and pointing it at a new pty.
 """
 import glob
@@ -62,10 +63,15 @@ def _no_live_port(addr):
     if isinstance(addr, tuple) and len(addr) >= 2 and addr[1] == LIVE_GSI_PORT:
         print("FATAL: the test tried to reach the live daemon's port %d; aborting" % LIVE_GSI_PORT, flush=True)
         os._exit(98)
+    if isinstance(addr, tuple) and addr and addr[0] == dash.NET_TARGET:
+        print("FATAL: the test tried to reach %s; aborting" % dash.NET_TARGET, flush=True)
+        os._exit(93)
 
 
 socket.socket.connect = lambda self, addr: (_no_live_port(addr), _real_connect(self, addr))[1]
 socket.socket.connect_ex = lambda self, addr: (_no_live_port(addr), _real_connect_ex(self, addr))[1]
+_real_sendto = socket.socket.sendto
+socket.socket.sendto = lambda self, data, *a: (_no_live_port(a[-1]), _real_sendto(self, data, *a))[1]
 import jeepney.io.blocking  # noqa: E402  (the daemon imports it lazily, from this module)
 
 
@@ -242,6 +248,14 @@ class StubWeather:
         return None
 
 
+class StubNet:
+    def start(self):
+        pass
+
+    def pending(self, ver):
+        return ("N 23 0", 1) if ver != 1 else None
+
+
 pulses = []
 real_pulse = dash.pulse_reset
 
@@ -259,7 +273,8 @@ def hooked_pulse(ser):
     raise OSError("pty: no modem lines")  # what the real one does on a pty
 
 
-dash.MediaSync, dash.Media, dash.Audio, dash.Weather = StubMedia, lambda: None, StubAudio, StubWeather
+dash.MediaSync, dash.Media, dash.Audio, dash.Weather, dash.NetHealth = (StubMedia, lambda: None, StubAudio, StubWeather,
+                                                                          StubNet)
 dash.pulse_reset = hooked_pulse
 dash.event = lambda msg: say("daemon: " + msg)
 real_log = dash.log
@@ -269,6 +284,7 @@ dash.log = lambda key, msg: (say("daemon %s: %s" % (key, msg)), real_log(key, ms
 dash.GSI_PORT = 0  # each test daemon's CS2 listener on a free port, never the real one
 dash.C4AUDIO = None  # never the beep listener (CS2 audio capture) in a test
 dash.BOMB_CAL_FILE = os.path.join(tempfile.mkdtemp(prefix="bomb-cal-"), "cal.json")  # never the real calibration
+dash.LAST_MATCH_FILE = os.path.join(tempfile.mkdtemp(prefix="last-match-"), "last_match.json")  # never the real one
 
 
 def start_daemon(d, reset_silent):
@@ -327,6 +343,8 @@ def main():
     n = len(desk.lines())
     time.sleep(3)
     check("desk-0.3.2: still fed 3 s later", len(desk.lines()) > n)
+    check("desk-0.3.2: the connection health (N) once after its READY, then only on a change",
+          desk.lines().count(b"N 23 0") == 1, desk.lines().count(b"N 23 0"))
 
     print("\n3. cable back to the clock, silent this time (as the real one is at 460800): one reset, then left alone")
     room2 = Fake("room-silent", "room", silent=True)
@@ -402,6 +420,7 @@ def main():
     desk3 = Fake("desk-bomb", "dash", beacon=True)
     front.plug(desk3)
     check("desk-bomb: fed", wait_for(lambda: fed(desk3), 12))
+    check("after READY: the last matches (L, none yet in a fresh state file)", b'\nL{"m":[]}\n' in desk3.rx)
     gsi_post(None)
     t = time.monotonic()
     gsi_post("planted")
@@ -418,10 +437,27 @@ def main():
     check("... which is plausible", m and 1500 < int(m.group(1)) < 15000, m.group(1) if m else None)
     gsi_post("defused", "over")
     check("defuse -> B clear defused", wait_for(lambda: b"B clear defused" in desk4.rx, 2))
+    check("CS2 posting: G cs2 on the panel's port (no map name in these posts)", b"\nG cs2\n" in desk4.rx)
+
+    def dota_post(clock):  # Dota 2 on the same listener, told apart by provider.appid (0.5.0)
+        body = {"provider": {"name": "Dota 2", "appid": 570}, "auth": {"token": dash.dota.DOTA_TOKEN},
+                "map": {"matchid": "1", "clock_time": clock, "game_time": clock + 90, "daytime": True,
+                        "game_state": "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS", "paused": False}}
+        req = urllib.request.Request("http://127.0.0.1:%d/" % _guard_port(gsi.port), data=json.dumps(body).encode())
+        return urllib.request.urlopen(req, timeout=2).status
+
+    ROSH = dash.dota.load_timers()[0]["roshan"]  # the shipped file's respawn window (Turbo or All Pick)
+    dota_post(1500)
+    check("a Dota post: G dota, then its D line", wait_for(lambda: re.search(rb"\nG dota\nD\{\"st\":\"game\",\"c\":1500,", desk4.rx), 2))
+    os.write(desk4.master, b"CMD rosh\n")
+    check("CMD rosh: a D line with the tapped Roshan window",
+          wait_for(lambda: re.search(rb"\"ro\":\[4,%d\d,%d\d\]" % ((1500 + ROSH["min"]) // 10, (1500 + ROSH["max"]) // 10),
+                                     desk4.rx), 2))
     os.write(desk4.master, b"HEAP int=131000/120000 min=110000 psram=6000000 lvgl_stack_free=5000 up=5min"
-                           b" rst=BROWNOUT\n")
-    check("a HEAP line from the panel lands in the journal, rst= field and all",
-          wait_for(lambda: any("panel HEAP int=131000/120000" in e and e.endswith("up=5min rst=BROWNOUT")
+                           b" rst=BROWNOUT fr=24/38/52ms iv=33/49/66ms n=812\n")
+    check("a HEAP line from the panel lands in the journal unchanged, rst= and the 0.5.0-rc5 frame times and all",
+          wait_for(lambda: any(e.endswith("] daemon: panel HEAP int=131000/120000 min=110000 psram=6000000"
+                                          " lvgl_stack_free=5000 up=5min rst=BROWNOUT fr=24/38/52ms iv=33/49/66ms n=812")
                                for e in events), 2))
     os.write(desk4.master, b"ERR bomb\nERR bomb\nERR json\nERR bomb\n")
     check("panel ERR lines in the journal, each kind at most every 10 s",

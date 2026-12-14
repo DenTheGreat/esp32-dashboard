@@ -56,6 +56,7 @@ def _popen(args, *a, **k):
 subprocess.Popen = _popen
 TMP = tempfile.mkdtemp(prefix="beep-sync-test-")  # no "c4audio" in it: the Popen guard
 dash.BOMB_CAL_FILE = os.path.join(TMP, "none.json")
+dash.LAST_MATCH_FILE = os.path.join(TMP, "last_match.json")  # never the real last match
 events = []
 dash.event = lambda msg: events.append(msg)
 dash.log = lambda key, msg: events.append(msg)

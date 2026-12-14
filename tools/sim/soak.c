@@ -8,6 +8,8 @@
  *   uipsram   the UI built with the always-internal limit at 0 (heap_caps_malloc_extmem_enable(0) around
  *             ui_create, 16384 after), so its long-lived objects land in PSRAM and runtime allocations stay internal
  *   linkloss  the host goes silent for 12 s every 20 min (the stats tile goes stale: 40 % opacity layers)
+ *   dota      a Dota 2 match on the gaming tab (0.5.0): `G dota`, then a D line every second (HP, mana, cooldowns,
+ *             Roshan, death and the timers changing), `D{}` between matches for a minute every 40 min
  *
  * The model of ESP-IDF's malloc with CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=16384 (heap_caps_malloc_default):
  *   - a block under 16 KB goes to internal RAM if a free block there fits it, else to PSRAM (counted as a spill);
@@ -21,7 +23,8 @@
  * stacks, driver buffers and IRAM code are not in it (they are fixed after boot).
  * The feed, per simulated second: an S line (16 threads, 8 drives, varying rates); every 5 s an M position update;
  * every 3 min a new track with a new 96x96 cover sent as AB/AD/AE (12 covers for 8 cache slots); X every 10 min;
- * W every 15 min; T every hour; a swipe to a neighbouring tile every `swipe_s` seconds (default 45). */
+ * W every 15 min; T every hour; a swipe to a neighbouring tile every `swipe_s` seconds (default 45; 6 tiles since
+ * 0.5.0). */
 #include <assert.h>
 #include <malloc.h>
 #include <stdarg.h>
@@ -351,6 +354,26 @@ static const char *W_LINE =
     "\"hr\":[[16,4,3,0],[20,4,51,0],[0,4,3,2],[4,4,3,2],[8,3,3,0],[12,5,3,0]],"
     "\"dy\":[[\"Fri\",51,5,3,89],[\"Sat\",3,5,3,2],[\"Sun\",3,6,0,0],[\"Mon\",51,9,1,26],[\"Tue\",53,10,3,30]],\"at\":\"13:16\"}";
 
+static void feed_d(long s) /* one D line of a match 40 min long, as host/dota.py sends them */
+{
+    if (s % 2400 >= 2340) { feed("D{}"); return; } /* between matches */
+    char d[1100];
+    int c = (int)(s % 2400) - 60, dead = rnd(20) == 0, cd = rnd(4) == 0;
+    snprintf(d, sizeof d,
+             "D{\"st\":\"%s\",\"c\":%d,\"p\":0,\"dn\":[%d,%d],\"t\":[[\"Power\",%d],[\"Bounty\",%d],[\"Wisdom\",%d],[\"Lotus\",%d],"
+             "[\"Stack\",%d],[\"Neutral T%d\",%d],[\"Tormentor\",1200]],\"ro\":[%d,%d,%d],\"ae\":%d,\"hn\":\"Anti-Mage\",\"lv\":%d,"
+             "\"hp\":[%d,2100],\"mp\":[%d,900],%s\"bb\":[%s,1450,%d],\"ab\":[[\"Mana Break\",4,null],[\"Blink\",4,%d],"
+             "[\"Counterspell\",4,null],[\"Counterspell Al\",0,null],[\"Mana Overload\",1,null,%d],[\"Mana Void\",3,%d]],"
+             "\"it\":[[\"Treads\",null],[\"Battle Fury\",null],[\"BKB\",%d],[\"Manta\",null],[\"Wand\",null,%d],null,"
+             "[\"Mysterious Hat\",null],[\"TP\",%d,1]],\"k\":[%d,%d,%d],\"lh\":[%d,%d],\"g\":[%d,%d],\"nw\":%d}",
+             c < 0 ? "pre" : "game", c, c / 300 % 2 == 0, (c / 300 + 1) * 300, 360 + c / 120 * 120, c / 180 * 180 + 180,
+             c / 420 * 420 + 420, c / 180 * 180 + 180, c / 60 * 60 + 53, 1 + c / 600, (c / 600 + 1) * 600, 1 + rnd(5),
+             c - 100, c + 560, c + rnd(300), 1 + c / 100, dead ? 0 : rnd(2101), rnd(901), dead ? "\"rsp\":9999," : "",
+             cd ? "9999" : "null", rnd(2) * 300, cd ? c + rnd(15) : 0, rnd(3), cd ? c + rnd(120) : 0, cd ? c + rnd(80) : 0,
+             rnd(21), cd ? c + rnd(90) : 0, c / 200, c / 400, c / 150, c / 2, c / 40, 300 + c / 10, 400 + c / 8, 600 + c * 8);
+    feed(d);
+}
+
 static void *soak_psram_malloc(size_t n) { return __real_malloc(n); }
 static void soak_psram_free(void *p) { __wrap_free(p); }
 static void report(const char *when)
@@ -365,7 +388,7 @@ int main(int argc, char **argv)
     int measure = argc > 1 && !strcmp(argv[1], "measure");
     const char *opts = measure ? (argc > 2 ? argv[2] : "") : (argc > 4 ? argv[4] : "");
     int opt_cjson = strstr(opts, "cjson") != NULL, opt_uipsram = strstr(opts, "uipsram") != NULL;
-    int opt_linkloss = strstr(opts, "linkloss") != NULL;
+    int opt_linkloss = strstr(opts, "linkloss") != NULL, opt_dota = strstr(opts, "dota") != NULL;
     long internal = measure ? 400000 : argc > 1 ? atol(argv[1]) : 136467;
     double hours = argc > 2 ? atof(argv[2]) : 2;
     int swipe_s = argc > 3 ? atoi(argv[3]) : 45;
@@ -401,10 +424,12 @@ int main(int argc, char **argv)
     feed(w);
     feed_m();
     send_art(0);
+    if (opt_dota) feed("G dota");
     long total = (long)(hours * 3600);
     for (long s = 1; s <= total; s++) {
         if (!(opt_linkloss && s % 1200 < 12)) feed_s(); /* link loss: no S for 12 s */
         if (s % 5 == 0) { pos += 5; feed_m(); }
+        if (opt_dota) feed_d(s);
         if (s % 180 == 0) { track++; pos = 0; feed_m(); send_art(track % 12); }
         if (s % 600 == 0) feed(rnd(2) ? "X{\"out\":1,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":1}"
                                         : "X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0}");
@@ -412,7 +437,7 @@ int main(int argc, char **argv)
         if (s % 3600 == 0) feed("T1794576670");
         if (swipe_s > 0 && s % swipe_s == 0) {
             int t = active_tile();
-            swipe(t == 0 ? 1 : t == 4 ? -1 : rnd(2) ? 1 : -1); /* 5 tiles since 0.4.0 */
+            swipe(t == 0 ? 1 : t == 5 ? -1 : rnd(2) ? 1 : -1); /* 6 tiles since 0.5.0 */
         }
         run(1000);
         if (s % 900 == 0) {

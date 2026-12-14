@@ -1,0 +1,68 @@
+# Dota 2 map timers for the desk panel's gaming tab (host/dota.py reads this at start).
+#
+# Every time is the in-game clock (GSI map.clock_time) in seconds: 360 = 6:00. The host sends the clock time of each
+# timer's next occurrence; the panel counts down to it.
+#
+# AFTER A GAMEPLAY PATCH: read the patch notes for rune, lotus, neutral item, Tormentor, Roshan and Aegis changes,
+# edit the numbers below, set `patch`, then `systemctl --user restart esp32dash`. A broken file turns the map timers
+# off (the journal says why); Roshan and the Aegis then use the defaults in dota.py.
+#
+# These are TURBO values (the owner plays Turbo; GSI does not say which mode a match is). The All Pick value of each
+# is in its comment: to play normal games, swap them in. Sources, checked 15.11.2026:
+#   [V] Valve's patch notes 7.38-7.41f (dota2.com/datafeed/patchnotes and the game's own patchnotes_english.txt)
+#   [V23] Valve's Turbo update of June 2023 (as reported by hawk.live and esports.gg)
+#   [L] Liquipedia's Roshan page (seen through search results only)
+#   [?] no Turbo figure found: the All Pick value, unverified in Turbo; check it in a match
+# The day/night cycle needs no guess: the host learns it from the first switch it sees (journal: "dota day/night").
+
+patch = "7.41f Turbo"
+
+# Day and night alternate; day starts at 0:00. Only the first minutes of a match use this: after the first switch the
+# host uses the length it saw. [?] All Pick: 300.
+day_night = 300
+
+# Roshan respawns between min and max after he dies; the Aegis expires this long after it is picked up.
+[roshan]
+min = 240     # 4:00 [L]   All Pick 480 (8:00)
+max = 330     # 5:30 [L]   All Pick 660 (11:00)
+aegis = 240   # 4:00 [L, the snippet was cut off]   All Pick 300 (5:00)
+
+# The grid on the panel, in this order (at most 8; extra ones are not sent). Each timer is either
+#   first + every (+ last): the first occurrence, then every `every` seconds (0 = once), up to `last` if given;
+#   at (+ names): a list of times, each shown with its name after the label.
+# A timer whose last occurrence has passed disappears.
+
+[[timer]]
+label = "Power"       # power runes in the river (water runes before 6:00 are not shown) [?]
+first = 360
+every = 120
+
+[[timer]]
+label = "Bounty"      # every 4:00 since 7.38 [V]; Turbo [?]
+first = 0
+every = 240
+
+[[timer]]
+label = "Wisdom"      # Shrines of Wisdom, every 7:00 since 7.38 [V]; Turbo [?]
+first = 420
+every = 420
+
+[[timer]]
+label = "Lotus"       # every 1:30 in Turbo [V23]   All Pick: every 3:00 from 3:00
+first = 90
+every = 90
+
+[[timer]]
+label = "Stack"       # neutral camps respawn on the minute: pull at x:53 (the first spawn is at 1:00) [?]
+first = 113
+every = 60
+
+[[timer]]
+label = "Neutral"     # Madstone tiers, halved in Turbo [V]   All Pick: 300, 900, 1500, 2100, 3600
+at = [150, 450, 750, 1050, 1800]
+names = ["T1", "T2", "T3", "T4", "T5"]
+
+[[timer]]
+label = "Tormentor"   # the first spawn only: GSI does not report its deaths. 7:30 in Turbo [V]   All Pick 900 (15:00)
+first = 450
+every = 0

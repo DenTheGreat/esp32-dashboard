@@ -1,21 +1,21 @@
 /**
- * The CS2 bomb timer: a full-screen overlay above every tile, fed by `B` lines (PROTOCOL.md).
+ * The CS2 bomb timer on the gaming tab (0.5.0; before, a full-screen overlay above every tile), fed by `B` lines
+ * (PROTOCOL.md):
  *   B planted <ms> <total_ms> <margin_ms> <measured>   show it (or re-sync it) and count down on the panel's own
  *                               clock from total_ms - ms; a repeat while counting only moves the start
- *   B clear <result>            freeze, show the result for RESULT_MS, then hide; the tile underneath never moved
+ *   B clear <result>            freeze, show the result for RESULT_MS, then hide
  * The host derives the plant time from CS2's game state integration (round.bomb turning "planted", corrected by
  * what past explosions measured); the game gives a player no countdown. The digits show that best estimate. The
  * hints are conservative: a defuse without a kit needs 10 s, with a kit 5 s, and each zone ends margin_ms early (the
  * worst error measured, or a default until it is measured), so the panel never offers a defuse that cannot finish.
  * A measured margin is shown under the bar as "± x.x s"; the bar's marks sit where the hints switch. The owner's pick
  * (13.11.2026): kit-only digits, hint and bar in temperature amber, too-late in red.
- * The settings tile's "Bomb timer" switch (NVS `bomb`, 0.4.0): off, the `B` lines are still tracked (plant time,
- * result, the stale timeout), but nothing is shown, results included. Switched off while showing, the overlay hides
- * at once; switched on while a countdown is live, it shows with the right remaining time. Tracking runs on
- * timestamps, so while nothing is shown no timer runs.
- * Cost: nothing until a countdown is first shown (the overlay is built then, ~2 KB); while hidden its timer is
- * paused. While counting, the tenths and the bar redraw every 100 ms and the big seconds once a second; about 10
- * objects.
+ * It shows only on the gaming tab (ui_gaming.c puts it in place of the CS2 view while it runs); with "Game
+ * auto-switch" on, a fresh plant slides there from any other tile and the panel slides back once it hides (ui.c),
+ * as the overlay used to come and go. The tab's bar and page dots stay around it, as on every tile.
+ * Cost: built with the tab at boot (PSRAM, like the rest of the UI); its timer runs only while a countdown or a result
+ * is up. While counting, the tenths and the bar redraw every 100 ms and the big seconds once a second (off-screen
+ * tiles are not redrawn at all); about 10 objects.
  */
 #include <stdio.h>
 #include <string.h>
@@ -27,7 +27,7 @@
 #define BAR_W 400
 #define BAR_Y 392
 
-static lv_obj_t *screen, *ov, *title, *secs, *tenths, *hint, *bar, *tick_mark[2], *err;
+static lv_obj_t *ov, *title, *secs, *tenths, *hint, *bar, *tick_mark[2], *err;
 static lv_timer_t *timer;
 static int64_t plant_us, result_until;
 static int total_ms, margin_t; /* margin in tenths */
@@ -35,7 +35,7 @@ static bool measured_margin;
 static int result_ms;           /* where a RESULT froze */
 static const char *result_text; /* its title */
 static uint32_t bar_colour = C_ACCENT2;
-static enum { OFF, COUNTING, RESULT } state; /* tracked whether shown or not */
+static enum { OFF, COUNTING, RESULT } state;
 
 /* t = tenths of a second on screen; a zone holds while the time minus the margin still covers the defuse */
 static const char *zone_text(int t)
@@ -95,6 +95,8 @@ static void hide(void)
     if (!ui_bomb_showing()) return;
     lv_obj_set_hidden(ov, true);
     lv_timer_pause(timer);
+    gaming_tile_refresh(); /* the CS2 (or whatever) view again */
+    ui_auto_gaming(false, true);
 }
 
 static void tick(lv_timer_t *t)
@@ -104,12 +106,9 @@ static void tick(lv_timer_t *t)
     if (state == OFF) hide();
 }
 
-static void build(void);
-
-/* Puts the tracked countdown on screen (building the overlay on its first use). */
+/* Puts the tracked countdown on the tab. */
 static void show(void)
 {
-    if (ov == NULL) build();
     lv_bar_set_range(bar, 0, total_ms / 100);
     for (int i = 0; i < 2; i++) { /* where the hints switch: 10 s and 5 s plus the margin */
         int x = (BAR_W * ((i == 0 ? 100 : 50) + margin_t)) / (total_ms / 100);
@@ -123,8 +122,8 @@ static void show(void)
     lv_obj_set_hidden(hint, false);
     lv_obj_set_style_opa(bar, LV_OPA_COVER, 0);
     lv_obj_set_hidden(ov, false);
-    lv_obj_move_foreground(ov);
     lv_timer_resume(timer);
+    gaming_tile_refresh(); /* in place of the CS2 view */
     tick(timer);
 }
 
@@ -140,7 +139,8 @@ void ui_bomb_planted(int elapsed_ms, int c4_ms, int margin_ms, bool measured)
     margin_t = (margin_ms + 99) / 100; /* rounded up: the hints stay on the safe side */
     measured_margin = measured;
     state = COUNTING;
-    if (setting_get(SET_BOMB)) show();
+    show();
+    ui_auto_gaming(true, true); /* a fresh plant: to the gaming tab, with "Game auto-switch" on */
 }
 
 /* The result on the overlay, frozen where it stopped. */
@@ -171,26 +171,11 @@ void ui_bomb_clear(const char *result)
     if (ui_bomb_showing()) show_result();
 }
 
-/* The settings switch moved: hide at once, or show a countdown that is live right now (a result is not brought
- * back: that bomb is over). */
-void ui_bomb_setting_changed(void)
+/* The countdown's view: the whole tab, transparent and not clickable, so swipes go to the tileview as on any tile.
+ * Its children keep the overlay's places (the title starts below the top bar). */
+void bomb_build(lv_obj_t *tile)
 {
-    advance();
-    if (!setting_get(SET_BOMB)) hide();
-    else if (state == COUNTING && !ui_bomb_showing()) show();
-}
-
-void bomb_build(lv_obj_t *scr)
-{
-    screen = scr; /* built on first use: no RAM for a bomb timer that never shows */
-}
-
-static void build(void)
-{
-    ov = ui_box(screen, 0, 0, 480, 480);
-    lv_obj_set_style_bg_opa(ov, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(ov, lv_color_hex(C_BG), 0);
-    lv_obj_set_clickable(ov, true); /* swallows touches: no swiping the tiles underneath */
+    ov = ui_box(tile, 0, 0, 480, 480);
 
     title = ui_label(ov, &lv_font_montserrat_20, C_LABEL, "BOMB PLANTED");
     lv_obj_set_style_text_letter_space(title, 3, 0);

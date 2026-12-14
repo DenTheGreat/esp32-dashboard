@@ -2,7 +2,8 @@
  * Tile 0 (0.4.0): the panel's own settings, stored in NVS by settings.c, and a read-only info card.
  *   Brightness     the slider from the controls tile (0.3.2), moved as it was: 5-100 % (perceptual, backlight.c),
  *                  live while dragging, saved once it has been still for a moment. It works without the PC.
- *   Bomb timer     the CS2 countdown overlay (ui_bomb.c) on/off, default on.
+ *   Game auto-switch  (0.5.0, in the place of 0.4.0's "Bomb timer") slide to the gaming tab when a game starts or a
+ *                  CS2 bomb is planted, and back when it ends (ui.c, ui_auto_gaming()), default on.
  *   Back to clock  after 1 min without touch on another tile, slide to the clock (ui.c's tick), default off.
  *   Sleep with PC  dark while the PC is off (link.c: `PWR off`, or 60 s without a host line), default on.
  *   Info           a compact two-column card: firmware, uptime, last reset, internal RAM free, PC link; ui.c
@@ -36,7 +37,7 @@ typedef struct {
     setting_t set;
 } toggle_t;
 
-static toggle_t bomb_toggle, home_toggle, sleep_toggle;
+static toggle_t gamesw_toggle, home_toggle, sleep_toggle;
 static lv_style_t sw_track, sw_track_on, sw_knob, sw_knob_on; /* shared by both switches */
 static lv_obj_t *bright_val, *up_val, *ram_val, *link_val;
 
@@ -79,6 +80,10 @@ static void bright_build(lv_obj_t *tile, int y)
     lv_obj_set_style_shadow_width(s, 0, LV_PART_KNOB);
     lv_obj_set_style_outline_width(s, 0, LV_STATE_FOCUS_KEY);
     lv_obj_set_ext_click_area(s, 14);
+#if !NAV_SLIDE
+    /* Its drags are its own: a sideways drag on it must not reach the screen as a page swipe (0.5.0-rc8, ui.c). */
+    lv_obj_set_gesture_bubble(s, false);
+#endif
     lv_obj_add_event_cb(s, bright_changed, LV_EVENT_VALUE_CHANGED, NULL);
 
     bright_val = ui_label(card, &lv_font_montserrat_20, C_WHITE, "");
@@ -117,7 +122,6 @@ static void toggle_clicked(lv_event_t *e)
     bool on = !setting_get(t->set);
     setting_set(t->set, on); /* saved, debounced, by ui.c's tick */
     lv_obj_set_state(t->sw, LV_STATE_CHECKED, on);
-    if (t->set == SET_BOMB) ui_bomb_setting_changed();
 }
 
 /* Title              (  o)
@@ -183,10 +187,11 @@ void settings_tile_info(void)
 
 void settings_tile_build(lv_obj_t *tile)
 {
+    bar_create(tile);
     bright_build(tile, CARD_Y);
 
     switch_styles();
-    toggle_build(&bomb_toggle, tile, TOGGLE_Y(0), SET_BOMB, "Bomb timer", "CS2 countdown over any screen");
+    toggle_build(&gamesw_toggle, tile, TOGGLE_Y(0), SET_GAMESW, "Game auto-switch", "go to Gaming when a game starts");
     toggle_build(&home_toggle, tile, TOGGLE_Y(1), SET_HOME, "Back to clock", "after 1 min without touch");
     toggle_build(&sleep_toggle, tile, TOGGLE_Y(2), SET_SLEEP, "Sleep with PC", "screen off when the PC shuts down");
 

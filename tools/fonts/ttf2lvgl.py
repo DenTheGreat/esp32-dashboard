@@ -4,7 +4,10 @@
 Produces the same layout as lv_font_conv 1.5.3 `--bpp 4 --format lvgl --no-compress`, using Pillow's
 FreeType renderer, so no npm package is needed.
 
-    ttf2lvgl.py FONT.ttf SIZE_PX NAME OUT.c (--symbols CHARS | --range 0x20-0x7E)
+    ttf2lvgl.py FONT.ttf SIZE_PX NAME OUT.c (--symbols CHARS | --range 0x20-0x7E) [--tabular]
+
+--tabular: the digits 0-9 all get the widest digit's advance, each centred in it (tabular figures), so a counting
+number does not shift sideways as its digits change.
 """
 import argparse
 import math
@@ -49,14 +52,19 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("font"); ap.add_argument("size", type=int); ap.add_argument("name"); ap.add_argument("out")
     ap.add_argument("--symbols"); ap.add_argument("--range", action="append")
+    ap.add_argument("--tabular", action="store_true")
     args = ap.parse_args()
     font = ImageFont.truetype(args.font, args.size)
     ascent, descent = font.getmetrics()
     cps = chars_from(args)
+    digit_adv = max(round(font.getlength(d) * 16) for d in "0123456789") if args.tabular else None
 
     bitmap, dscs, idx = [], [], 0
     for cp in cps:
         w, h, ox, oy, adv, px = render(font, chr(cp))
+        if digit_adv is not None and chr(cp) in "0123456789":
+            ox += round((digit_adv - adv) / 32)  # centred in the common advance (adv is in 1/16 px)
+            adv = digit_adv
         packed = bytes((px[i] << 4) | (px[i + 1] if i + 1 < len(px) else 0) for i in range(0, len(px), 2))
         dscs.append((idx, adv, w, h, ox, oy))
         bitmap.append((cp, packed))
@@ -68,7 +76,7 @@ def main():
              f" * Size: {args.size} px\n * Bpp: 4\n"
              f" * Opts: tools/fonts/ttf2lvgl.py {os.path.basename(args.font)} {args.size} {args.name}"
              f"{' --symbols ' + args.symbols if args.symbols else ''}"
-             f"{''.join(' --range ' + r for r in args.range or [])}\n"
+             f"{''.join(' --range ' + r for r in args.range or [])}{' --tabular' if args.tabular else ''}\n"
              " ******************************************************************************/\n\n"
              "#include \"lvgl.h\"\n\n"
              f"#ifndef {guard}\n#define {guard} 1\n#endif\n\n#if {guard}\n\n"

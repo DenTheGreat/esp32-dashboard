@@ -22,6 +22,7 @@ import re
 import select
 import shutil
 import signal
+import socket
 import statistics
 import struct
 import subprocess
@@ -31,6 +32,9 @@ import time
 import urllib.parse
 import urllib.request
 import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # dota.py next to this file, however it is loaded
+import dota  # noqa: E402
 
 # Which board is on which port is learned, not configured: CH340s have no serial number, and a cable may move
 # between boards. Every USB serial port is a candidate; only a board that says `READY dash` is fed.
@@ -1268,11 +1272,76 @@ def bomb_cal_load(path):
         return []
 
 
-class Gsi:
-    """CS2 game state integration: a small HTTP server on 127.0.0.1 (its own thread) and the bomb state derived from
-    round.bomb. The serial session reads `rfd` (a pipe that becomes readable on news) and calls take() for B lines."""
+# The last finished match per game (0.5.0): the gaming tab shows it while no game runs. Kept across restarts.
+LAST_MATCH_FILE = os.path.expanduser("~/.local/state/esp32dash/last_match.json")
+# Loss bonus per mode, from the installed CS2's own gamemode_*.cfg (14.11.2026): cash_team_loser_bonus and
+# cash_team_loser_bonus_consecutive_rounds. The cap, mp_consecutive_loss_max, is in none of them: the engine default 4
+# (1400 + 4 * 500 = 3400, as widely documented). Next loss = base + step * min(consecutive_round_losses, CS2_LOSS_MAX),
+# taking map.team_*.consecutive_round_losses as the game's own loss counter (a win lowers it; assumed, not verified).
+CS2_LOSS = {"competitive": (1400, 500), "scrimcomp2v2": (2000, 300), "casual": (2400, 0)}
+CS2_LOSS_MAX = 4
+CS2_MODES = {"scrimcomp2v2": "Wingman", "gungameprogressive": "Arms Race", "competitive": "Competitive",
+             "casual": "Casual", "deathmatch": "Deathmatch", "skirmish": "Skirmish", "custom": "Custom",
+             "cooperative": "Co-op", "training": "Training"}
 
-    def __init__(self, port=None, cal_file=None):
+
+class Matches:
+    """The last finished match of each game ({"cs2": summary, "dota": summary}, as the L line's entries plus "t", the
+    end's epoch for the order), in LAST_MATCH_FILE. put() runs in the listener's thread, line() in the session's."""
+
+    def __init__(self, path=None):
+        self.path = path or LAST_MATCH_FILE
+        self.lock = threading.Lock()
+        try:
+            with open(self.path) as f:
+                last = json.load(f)
+            self.last = {g: m for g, m in last.items() if g in ("cs2", "dota") and isinstance(m, dict)}
+        except (OSError, ValueError, AttributeError):
+            self.last = {}
+
+    def put(self, game, summary):
+        with self.lock:
+            self.last.pop(game, None)  # the latest put last: the order's tie-break
+            self.last[game] = summary
+            data = dict(self.last)
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(data, f)
+            os.replace(tmp, self.path)
+        except OSError as e:
+            log("matches", "last match not saved: %s" % e)
+
+    def line(self, since=None):
+        """L{"m":[...]}: the last matches, newest first (`L{"m":[]}`: none). `since` {game: wall-clock time}: only a
+        match that ended after its game's client session began (None there: every match of that game; a game left out:
+        none of it)."""
+        with self.lock:
+            ms = [m for _, m in sorted(enumerate(self.last.values()), key=lambda im: (im[1].get("t", 0), im[0]),
+                                       reverse=True)
+                  if since is None or (m.get("g") in since and (since[m["g"]] is None or m.get("t", 0) >= since[m["g"]]))]
+        return "L" + json.dumps({"m": [{k: v for k, v in m.items() if k != "t"} for m in ms]}, separators=(",", ":"))
+
+
+def session_start(now, started):
+    """A game client's session start (wall clock) when it connects at monotonic `now`; None when it was already posting
+    as the daemon started (its first post within a heartbeat): the session began earlier, unknown when."""
+    return None if now - started <= GSI_HEARTBEAT + 1 else time.time()
+
+
+def map_label(name):
+    """A CS2 map name for the G line: the last path component (workshop maps), [A-Za-z0-9_.-], at most 31 bytes."""
+    return re.sub(r"[^A-Za-z0-9_.-]", "", str(name).split("/")[-1])[:31] if name else ""
+
+
+class Gsi:
+    """Game state integration: a small HTTP server on 127.0.0.1 (its own thread). CS2's posts (provider.appid 730, or
+    none) drive the bomb state derived from round.bomb; Dota 2's (appid 570) go to `dota` (dota.py). The serial
+    session reads `rfd` (a pipe that becomes readable on news), calls take() for B lines, game_line() for the G line
+    and dota.line() for D lines."""
+
+    def __init__(self, port=None, cal_file=None, match_file=None):
         self.port = GSI_PORT if port is None else port
         self.cal_file = cal_file or BOMB_CAL_FILE
         self.lock = threading.Lock()
@@ -1300,6 +1369,26 @@ class Gsi:
         self.sent_det = None     # the beep-synced detonation the panel was last sent
         self.boom_heard = False
         self.listen_until = None # stop the listener then (it hears the explosion out after "exploded")
+        self.cs2_since = None    # when CS2 connected (G: the game connected last is the one shown)
+        self.map_name = ""       # CS2's map ("" in the menu), for the G line
+        self.matches = Matches(match_file)
+        self.dota = dota.Dota(wake=self._wake, event=lambda msg: event(msg), ended=self._ended)
+        self.cs2_match = None    # the CS2 match being played, for its summary and the C line: see _cs2_track()
+        self.last_wall = None    # wall-clock time of CS2's last post
+        self.cs2_rated = dota.Rated("t")  # what was sent to the panel (C lines)
+        self.cs2_force = False
+        self.started = time.monotonic()  # a client already posting when the daemon started: its session began earlier
+        self.cs2_session = None  # wall-clock start of CS2's session (None: before the daemon started)
+
+    def _ended(self, game, summary):
+        self.matches.put(game, summary)
+        self._wake()  # the L line
+
+    def _wake(self):
+        try:
+            os.write(self.wfd, b"!")
+        except BlockingIOError:
+            pass  # already signalled
 
     def start(self):
         import http.server
@@ -1326,11 +1415,11 @@ class Gsi:
         try:
             server = Server(("127.0.0.1", self.port), Handler)
         except OSError as e:
-            log("gsi", "CS2 listener off: 127.0.0.1:%d %s" % (self.port, e))
+            log("gsi", "game state listener (CS2, Dota 2) off: 127.0.0.1:%d %s" % (self.port, e))
             return
         self.port = server.server_address[1]
         threading.Thread(target=server.serve_forever, name="gsi", daemon=True).start()
-        log("gsi", "CS2 listener on 127.0.0.1:%d" % self.port)
+        log("gsi", "game state listener (CS2, Dota 2) on 127.0.0.1:%d" % self.port)
 
     # ---- calibration ----
     def correction(self):
@@ -1371,10 +1460,7 @@ class Gsi:
     # ---- events ----
     def _event(self, ev, arg=None):
         self.pending.append((ev, arg, self.pc_note))
-        try:
-            os.write(self.wfd, b"!")
-        except BlockingIOError:
-            pass  # already signalled
+        self._wake()
 
     def _clear(self, result, now):
         took = now - self.arrival
@@ -1452,6 +1538,8 @@ class Gsi:
 
     def post(self, p, now):
         """One state post from the game. Returns False if it is not ours (wrong or no token)."""
+        if isinstance(p, dict) and isinstance(p.get("provider"), dict) and p["provider"].get("appid") == dota.DOTA_APPID:
+            return self.dota.post(p, now)  # Dota 2; anything else is CS2's, as before Dota came
         if not isinstance(p, dict) or not isinstance(p.get("auth"), dict) or p["auth"].get("token") != GSI_TOKEN:
             with self.lock:
                 if self.bad_token_at is None or now - self.bad_token_at >= 60:
@@ -1461,12 +1549,20 @@ class Gsi:
         with self.lock:
             mp = p.get("map") if isinstance(p.get("map"), dict) else None  # absent outside a match
             if self.alive and now - self.last_post > GSI_GONE:
+                self._cs2_finish("left", self.last_post)
+                self.cs2_match = None
                 self.alive = False
                 event("cs2 gone")  # the heartbeat stopped, and no tick noticed it yet
             if not self.alive:
-                self.alive = True
+                self.alive, self.cs2_since = True, now
+                self.cs2_session = session_start(now, self.started)
                 event("cs2 connected (map %s)" % ((mp.get("name") or "?") if mp else "none: menu"))
-            self.last_post = now
+                self._wake()  # the G line
+            if map_label(mp.get("name") if mp else "") != self.map_name:
+                self.map_name = map_label(mp.get("name") if mp else "")
+                self._wake()
+            self.last_post, self.last_wall = now, time.time()
+            self._cs2_track(p, mp, now)
             pc_raw = p.get("phase_countdowns")
             self.pc_note = ("absent" if pc_raw is None else "%s/%s" % (pc_raw.get("phase"), pc_raw.get("phase_ends_in"))
                             if isinstance(pc_raw, dict) else "present")
@@ -1526,11 +1622,176 @@ class Gsi:
                 self.listen_until = None
                 self.listener.stop()
             if self.alive and now - self.last_post > GSI_GONE:
+                self._cs2_finish("left", self.last_post)
+                self.cs2_match = None
                 self.alive = False
                 event("cs2 gone")
+                self._wake()  # the G line
             if self.planted_at is not None and now - max(self.last_post, self.arrival) > GSI_GONE:
                 self.pc_note = "n/a"  # no post behind this one
                 self._clear("gone", now)
+        self.dota.tick(now)
+
+    # ---- the last CS2 match ----
+    def _cs2_track(self, p, mp, now):
+        """Keeps the CS2 match being played up to date (map.phase, the teams' scores, and the local player's team and
+        match_stats: only when the player block is the local player, provider.steamid, not one being spectated), and
+        sums it up at map.phase "gameover", or as "left" when CS2 goes to its menu, another map, or away."""
+        c = self.cs2_match
+        name = (mp or {}).get("name")
+        phase = (mp or {}).get("phase")
+        if c is not None and (mp is None or name != c["map"] or (c["done"] and phase in ("warmup", "live"))):
+            self._cs2_finish("left", now)
+            self.cs2_match = c = None
+        if mp is None or phase not in ("warmup", "live", "intermission", "gameover"):
+            return
+        if c is None:
+            if phase == "gameover":
+                return  # joined after the end
+            self.cs2_match = c = {"map": name, "mode": mp.get("mode"), "start": None, "done": False,
+                                  "kills": 0, "hs": 0, "rk": 0, "rhs": 0}
+        c["phase"] = phase
+        if phase in ("live", "intermission") and c["start"] is None:
+            c["start"] = now
+        for side, key in ((0, "team_ct"), (1, "team_t")):
+            tm = mp.get(key) if isinstance(mp.get(key), dict) else {}
+            for field, name_ in (("consecutive_round_losses", "loss"), ("matches_won_this_series", "won")):
+                if isinstance(tm.get(field), int):
+                    c.setdefault(name_, [None, None])[side] = tm[field]
+        if isinstance(mp.get("num_matches_to_win_series"), int):
+            c["series"] = mp["num_matches_to_win_series"]
+        sc = [(mp.get(t) or {}).get("score") if isinstance(mp.get(t), dict) else None for t in ("team_ct", "team_t")]
+        if all(isinstance(v, int) for v in sc):
+            c["sc"] = sc
+        me = (p.get("provider") or {}).get("steamid") if isinstance(p.get("provider"), dict) else None
+        pl = p.get("player")
+        if isinstance(pl, dict) and me and pl.get("steamid") == me:
+            if pl.get("team") in ("CT", "T"):
+                c["team"] = pl["team"]
+            ms = pl.get("match_stats")
+            if isinstance(ms, dict):
+                v = [ms.get(k) for k in ("kills", "deaths", "assists")]
+                if all(isinstance(x, int) for x in v):
+                    c["k"] = v
+                if isinstance(ms.get("mvps"), int):
+                    c["mvp"] = ms["mvps"]
+                if isinstance(ms.get("score"), int):
+                    c["pts"] = ms["score"]
+            st = pl.get("state")
+            if isinstance(st, dict):  # what CS2 really sends us (once a match, then each kill/headshot change)
+                if not c.get("statelog"):
+                    c["statelog"] = True
+                    event("cs2 own player_state: %s" % json.dumps(st, sort_keys=True))
+                    event("cs2 own match_stats: %s; player keys %s; payload keys %s" % (
+                        json.dumps(pl.get("match_stats"), sort_keys=True), sorted(pl), sorted(p)))
+                sig = (st.get("round_kills"), st.get("round_killhs"))
+                if sig != c.get("statesig"):
+                    if c.get("statesig") is not None:
+                        event("cs2 own round_kills=%s round_killhs=%s" % sig)
+                    c["statesig"] = sig
+            if isinstance(st, dict) and isinstance(st.get("round_kills"), int):
+                # headshot %: this round's kills only grow; a lower count is the next round (or after a death,
+                # watching a mate, the own block back with the new round's count)
+                rk, rhs = st["round_kills"], st.get("round_killhs") if isinstance(st.get("round_killhs"), int) else 0
+                if rk < c["rk"]:
+                    c["rk"] = c["rhs"] = 0
+                c["kills"] += rk - c["rk"]
+                c["hs"] += max(0, rhs - c["rhs"])
+                c["rk"], c["rhs"] = rk, max(rhs, c["rhs"])
+        if phase == "gameover":
+            self._cs2_finish(None, now)
+
+    def _cs2_finish(self, how, now):
+        """The match being played as finished (once), if it got to "live": how = "left", or None for its result."""
+        c = self.cs2_match
+        if c is None or c["done"] or c["start"] is None:
+            return
+        c["done"] = True
+        summary = {"g": "cs2", "n": c["map"] or "?", "mo": CS2_MODES.get(c["mode"], str(c["mode"] or "").capitalize())}
+        sc = c.get("sc")
+        if sc and c.get("team"):
+            mine, theirs = (sc[0], sc[1]) if c["team"] == "CT" else (sc[1], sc[0])
+            summary["sc"] = [mine, theirs]
+            result = "win" if mine > theirs else "loss" if mine < theirs else "draw"
+        else:
+            summary["sc"], result = sc, None  # CT first, the player's side unknown
+        result = how or result
+        if result:
+            summary["r"] = result
+        summary.update({k: c[k] for k in ("k", "mvp", "pts") if k in c})
+        if c["kills"]:
+            summary["hs"] = round(100 * c["hs"] / c["kills"])
+        at = self.last_wall if how == "left" and self.last_wall is not None else time.time()
+        summary["d"] = int(max(0, now - c["start"]))
+        summary["at"] = time.strftime("%d.%m.%Y %H:%M", time.localtime(at))
+        summary["t"] = at
+        if summary["sc"] is None:
+            del summary["sc"]
+        event("last match: cs2 on %s, %s, %s" % (summary["n"], result or "result unknown", dota.mmss(summary["d"])))
+        self.matches.put("cs2", summary)
+        self._wake()  # the L line
+
+    def cs2_snapshot(self, now):
+        """The C line's fields: the CS2 match being played ({} in the menu and after its gameover)."""
+        c = self.cs2_match
+        if c is None or c["done"]:
+            return {}
+        d = {"map": c["map"] or "?", "mo": CS2_MODES.get(c["mode"], str(c["mode"] or "").capitalize()), "ph": c["phase"]}
+        if c.get("sc"):
+            d["sc"] = c["sc"]
+        if c.get("team"):
+            d["side"] = c["team"]
+        rule = CS2_LOSS.get(c["mode"])
+        loss = c.get("loss")
+        if rule and loss and None not in loss:
+            d["lb"] = [rule[0] + rule[1] * min(n, CS2_LOSS_MAX) for n in loss]
+        d.update({k: c[k] for k in ("k", "mvp", "pts") if k in c})
+        if c["kills"]:
+            d["hs"] = round(100 * c["hs"] / c["kills"])
+        if c.get("series") and c.get("won") and None not in c["won"]:
+            d["ser"] = c["won"] + [c["series"]]
+        if c["start"] is not None:
+            d["t"] = int(now - c["start"])
+        return d
+
+    def cs2_line(self, now):
+        """The C line to send now, or None (dota.Rated: on change, the running match clock aside)."""
+        with self.lock:
+            text = self.cs2_rated.take(self.cs2_snapshot(now), now, self.cs2_force)
+            self.cs2_force = False
+            return None if text is None else "C" + text
+
+    def cs2_deadline(self):
+        with self.lock:
+            return self.cs2_rated.deadline()
+
+    def cs2_resync(self):
+        with self.lock:
+            self.cs2_force = True
+
+    def matches_line(self):
+        """The L line: each running client's last match from its current session (a client already running when the
+        daemon started keeps the persisted one: its session began before)."""
+        since = {}
+        with self.lock:
+            if self.alive:
+                since["cs2"] = self.cs2_session
+        if self.dota.presence() is not None:
+            since["dota"] = self.dota.session
+        return self.matches.line(since)
+
+    def game_line(self):
+        """G <game> [map]: the game the gaming tab shows. Of CS2 and Dota 2, the one that connected last (both running
+        at once is unusual); `G none` while neither posts."""
+        with self.lock:
+            cs2 = self.cs2_since if self.alive else None
+            name = self.map_name
+        since = self.dota.presence()
+        if cs2 is None and since is None:
+            return "G none"
+        if since is not None and (cs2 is None or since > cs2):
+            return "G dota"
+        return "G cs2" + (" " + name if name else "")
 
     def planted_line(self, now):
         """B planted <ms since the plant> <C4 ms> <hint margin ms> <1 = the error is measured>
@@ -1667,6 +1928,127 @@ def build_weather(d):
     if len(line) > MAX_S + 1:
         raise ValueError("W line too long (%d)" % len(line))
     return line
+
+
+# Connection health (0.5.0-rc4): NET_TARGET probed from a worker thread, shown on the panel's top bar (`N` lines).
+NET_TARGET = "1.1.1.1"   # the only target (owner: no router)
+NET_EVERY = 1.0          # s between ICMP echoes
+NET_TCP_EVERY = 2.0      # s between TCP connects to NET_TCP_PORT, the fallback when unprivileged ICMP is not allowed
+NET_TCP_PORT = 443
+NET_TIMEOUT = 1.0        # s: a probe not answered by then is lost
+NET_WINDOW = 30          # probes: the median RTT and the loss % are over these
+NET_OFFLINE = 5          # the last this many probes all lost: offline
+NET_RTT_STEP = 2         # ms: the median moving less than this sends no N line
+NET_LOG_EVERY = 60.0     # s: "offline" is journalled at most this often ("online" follows it at once)
+PING_RANGE = "/proc/sys/net/ipv4/ping_group_range"
+
+
+def icmp_allowed(path=PING_RANGE):
+    """Does net.ipv4.ping_group_range cover one of this process's groups (unprivileged ICMP echo sockets)?"""
+    try:
+        lo, hi = (int(v) for v in rd(path).split())
+    except (AttributeError, ValueError):
+        return False
+    return any(lo <= g <= hi for g in set(os.getgroups()) | {os.getgid()})
+
+
+class NetHealth:
+    """An unprivileged ICMP echo to NET_TARGET every NET_EVERY, or a timed TCP connect to NET_TCP_PORT every
+    NET_TCP_EVERY when ICMP is not allowed; the median RTT and loss % over the last NET_WINDOW probes. `pending()` has
+    an N line whenever they change meaningfully (PROTOCOL.md). One thread, no subprocess."""
+
+    def __init__(self, sock=socket.socket, clock=time.monotonic, ping_range=PING_RANGE):
+        self.sock, self.clock = sock, clock
+        self.icmp = icmp_allowed(ping_range)
+        self.echo_sock, self.seq = None, 0
+        self.window = collections.deque(maxlen=NET_WINDOW)  # RTT in ms, None = lost
+        self.state = None  # last sent: "off" or (median ms, loss %)
+        self.out = (None, 0)  # (N line, version), replaced as a whole: the session thread reads it
+        self.journalled, self.off_at = True, None  # online as the journal last said it; its last "offline"
+
+    def start(self):
+        threading.Thread(target=self._run, name="net", daemon=True).start()
+
+    def _run(self):
+        while True:
+            t0 = self.clock()
+            try:
+                self.record(self.probe())
+            except Exception as e:  # a bug, not the network: keep probing
+                log("net", "net probe failed: %r" % e)
+            time.sleep(max(0.0, t0 + (NET_EVERY if self.icmp else NET_TCP_EVERY) - self.clock()))
+
+    def probe(self):
+        """One probe: its RTT in ms, None if lost."""
+        if self.icmp and self.echo_sock is None:
+            try:
+                self.echo_sock = self.sock(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP)
+            except OSError:
+                self.icmp = False  # refused after all: TCP from now on
+        try:
+            return self._echo() if self.icmp else self._connect()
+        except OSError:  # unreachable, no route, a timeout...
+            return None
+
+    def _echo(self):
+        s = self.echo_sock
+        self.seq = (self.seq + 1) & 0xffff
+        t0 = self.clock()
+        # Echo request; the kernel sets the identifier and the checksum on a ping socket.
+        s.sendto(struct.pack("!BBHHH", 8, 0, 0, 0, self.seq) + b"esp32dash", (NET_TARGET, 0))
+        while True:  # a late reply to an earlier probe is skipped
+            left = t0 + NET_TIMEOUT - self.clock()
+            if left <= 0:
+                return None
+            s.settimeout(left)
+            r = s.recv(256)  # the ICMP message, without the IP header
+            if len(r) >= 8 and r[0] == 0 and struct.unpack("!H", r[6:8])[0] == self.seq:
+                return (self.clock() - t0) * 1000
+
+    def _connect(self):
+        s = self.sock(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s.settimeout(NET_TIMEOUT)
+            t0 = self.clock()
+            try:
+                s.connect((NET_TARGET, NET_TCP_PORT))
+            except ConnectionRefusedError:
+                pass  # a reset is an answer too
+            return (self.clock() - t0) * 1000
+        finally:
+            s.close()
+
+    def record(self, rtt):
+        """Adds one probe's result; a meaningful change makes a new N line. Journals going offline (at most every
+        NET_LOG_EVERY: a flapping link stays "online" in the journal until it has been offline that long) and back."""
+        self.window.append(rtt if rtt is not None and rtt < NET_TIMEOUT * 1000 else None)
+        last = list(self.window)[-NET_OFFLINE:]
+        ok = [r for r in self.window if r is not None]
+        if len(last) == NET_OFFLINE and all(r is None for r in last):
+            state = "off"
+        elif ok:
+            n = len(self.window)
+            state = (min(999, round(statistics.median(ok))), round(100 * (n - len(ok)) / n))
+        else:
+            return  # fewer than NET_OFFLINE probes, all lost: nothing known yet
+        old = self.state
+        if (old is None or (state == "off") != (old == "off")
+                or state != "off" and (abs(state[0] - old[0]) >= NET_RTT_STEP or state[1] != old[1])):
+            self.state = state
+            self.out = ("N off" if state == "off" else "N %d %d" % state, self.out[1] + 1)
+        online, now = state != "off", self.clock()
+        if online != self.journalled and (online or self.off_at is None or now - self.off_at >= NET_LOG_EVERY):
+            self.journalled = online
+            if not online:
+                self.off_at = now
+            how = "ICMP" if self.icmp else "TCP :%d" % NET_TCP_PORT
+            event("net: %s online, %d ms, %d%% loss (%s)" % ((NET_TARGET,) + state + (how,)) if online else
+                  "net: %s offline, the last %d probes lost (%s)" % (NET_TARGET, NET_OFFLINE, how))
+
+    def pending(self, sent_ver):
+        """(line, ver) if there is an N line newer than sent_ver, else None."""
+        line, ver = self.out
+        return (line, ver) if line and ver != sent_ver else None
 
 
 def t_line():
@@ -1906,8 +2288,9 @@ def run_serial(sensors, ports, reset_silent=True, gsi=None):
     node goes away (unplugged, or the cable moved). Opens of the same board back off from RETRY_MIN."""
     import serial
     media = MediaSync(Media())
-    audio, weather = Audio(), Weather()
+    audio, weather, net = Audio(), Weather(), NetHealth()
     weather.start()
+    net.start()
     if gsi is None:
         gsi = Gsi()
         gsi.start()
@@ -1936,7 +2319,7 @@ def run_serial(sensors, ports, reset_silent=True, gsi=None):
                 try:
                     log("link", "connected %s" % path)
                     FED[0] = ser
-                    session(sensors, ser, path, banner, rest, media, audio, weather, gsi)
+                    session(sensors, ser, path, banner, rest, media, audio, weather, gsi, net)
                 finally:
                     FED[0] = None
                     ser.close()
@@ -1960,7 +2343,7 @@ def run_serial(sensors, ports, reset_silent=True, gsi=None):
         time.sleep(wake)
 
 
-def session(sensors, ser, path, banner, buf, media, audio, weather, gsi):
+def session(sensors, ser, path, banner, buf, media, audio, weather, gsi, net):
     """Feeds a dash panel that has just said `banner` (READY dash ...) until the link fails."""
     sensors.cpu_prev = None
     sensors.disk_prev = {}
@@ -1971,6 +2354,7 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi):
     lines = [banner.encode()]  # handled like any later READY: T now, then everything resent
     errs = {}  # panel ERR kind -> [last journalled, how many since]
     next_s = time.monotonic()
+    sent_g = sent_l = None  # the last G and L lines written (None: resend)
     while True:
         now = time.monotonic()
         # Drain input without blocking.
@@ -1978,6 +2362,9 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi):
         wake = next_s
         if audio.deadline():
             wake = min(wake, audio.deadline())
+        for due in (gsi.dota.deadline(), gsi.cs2_deadline()):  # a D or C line held back by its rate limit
+            if due:
+                wake = min(wake, due)
         r, _, _ = select.select([fd, gsi.rfd] + ([afd] if afd is not None else []), [], [], max(0, wake - now))
         if gsi.rfd in r:  # CS2 news: out at once, ahead of the 1 s tick
             for b in gsi.take(time.monotonic()):
@@ -2007,10 +2394,13 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi):
                     next_s = last_t + 1
                     media.resync()
                     audio.force = True
-                    wver = 0
+                    wver = nver = 0
                     b = gsi.resync(time.monotonic())  # a bomb already ticking: the panel joins mid-countdown
                     if b:
                         ser.write((b + "\n").encode())
+                    sent_g = sent_l = None  # the G and L lines, and a D or C line for the game (below)
+                    gsi.dota.resync()
+                    gsi.cs2_resync()
                 elif ln.startswith(b"HEAP "):  # the panel's memory every 5 min (0.3.4+): into the journal
                     event("panel " + ln.strip().decode("ascii", "replace"))
                 elif ln.startswith(b"ERR"):  # a line the panel rejected: journalled, each kind at most every ERR_EVERY
@@ -2033,9 +2423,26 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi):
                     elif cmd == "art":
                         media.resync()
                         next_s = time.monotonic()
+                    elif cmd == "rosh":  # the gaming tab's Roshan tap (0.5.0)
+                        gsi.dota.command(cmd, time.monotonic())
             lines = []
         now = time.monotonic()
         gsi.tick(now)
+        g = gsi.game_line()
+        if g != sent_g:
+            ser.write((g + "\n").encode())
+            if g == "G dota":
+                gsi.dota.resync()  # Dota just became the game shown: its state now
+            elif g.startswith("G cs2"):
+                gsi.cs2_resync()
+            sent_g = g
+        d = gsi.dota.line(now) if g == "G dota" else gsi.cs2_line(now) if g.startswith("G cs2") else None
+        if d:
+            ser.write((d + "\n").encode())
+        lm = gsi.matches_line()  # the last match of the running client's session (0.5.0)
+        if lm != sent_l:
+            ser.write((lm + "\n").encode())
+            sent_l = lm
         x = audio.poll(now)
         if x:
             ser.write((x + "\n").encode())
@@ -2043,6 +2450,10 @@ def session(sensors, ser, path, banner, buf, media, audio, weather, gsi):
         if w:
             ser.write((w[0] + "\n").encode())
             wver = w[1]
+        n = net.pending(nver)
+        if n:
+            ser.write((n[0] + "\n").encode())
+            nver = n[1]
         if now >= next_s:
             if now - last_t >= TIME_RESYNC:
                 ser.write((t_line() + "\n").encode())

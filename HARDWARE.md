@@ -141,7 +141,9 @@ The xlsx labels IO41 as "TF(D1)", but the schematic shows DAT0, so the schematic
 | 2 | R26 → relay2 (H1-5) | R22 → LRCLK |
 | 1 | R27 → relay3 (H1-7) | R23 → BCLK |
 
-NS4168 CTRL is pulled to VOUT-BAT through R24 (1 MΩ), so the amp is always enabled. The stock firmware toggles GPIO40/2/1 as relays, so the resistors are probably in the relay position. That's unverified until the case is opened.
+NS4168 CTRL is pulled to VOUT-BAT through R24 (1 MΩ), so the amp is always enabled. The stock firmware toggles GPIO40/2/1 as relays, which suggested the relay position, and the vendor note says audio needs R25-R27 moved to R21-R23, so the boards most likely ship in the **relay position**. The 2.55 V DC measured on each P7 pin (16.11.2026) is only the amp's idle bias and proves nothing about I2S; on 18.11.2026 a working speaker on P7 stayed silent with the radio playing. Not yet measured: H1 pins 3/5/7 (~1.6 V DC with I2S running = relay position). **Bedside unit modded to the audio position on 21.11.2026** (sound confirmed); H1 pins 3/5/7 are no longer connected to the GPIOs on that unit.
+
+**Where they are:** a 3x2 grid on the board side with the ESP32 module, between the CH340C (above) and the NS4168 (below), next to the module's antenna cable. Left column fitted 0 ohm R26/R27/R25 (top to bottom), right column the empty pads R22/R23/R21, same rows. Size about 0805 (2 mm long, judged against the CH340C 1.27 mm pin pitch). Annotated photo: `findings/4848s040-audio-resistors.jpg`, from michiel.vanderwulp.be/domotica/Modules/SmartDisplay-ESP32-S3-4.0inch/ (P4130057.JPG).
 
 ### Touch and LCD reset
 

@@ -213,6 +213,7 @@ static void daily_build(lv_obj_t *parent)
 
 void weather_tile_build(lv_obj_t *tile)
 {
+    bar_create(tile);
     placeholder = ui_box(tile, 0, BAR_H, 480, 456 - BAR_H);
     lv_obj_set_flex_flow(placeholder, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(placeholder, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);

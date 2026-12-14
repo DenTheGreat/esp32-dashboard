@@ -5,8 +5,21 @@
 #include "lvgl.h"
 #include "dash.h"
 
+/* Navigation style, chosen at build time (0.5.0-rc10, menuconfig "Dashboard" -> "Navigation"; the sim compiles a
+ * second binary with -DCONFIG_DASH_NAV_SLIDE=1): slide = 0.5.0-rc6's sliding tileview with page dots; otherwise
+ * (CONFIG_DASH_NAV_MENU, the default) 0.5.0-rc9's page picker and instant cuts. */
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+#if defined(CONFIG_DASH_NAV_SLIDE) && CONFIG_DASH_NAV_SLIDE
+#define NAV_SLIDE 1
+#else
+#define NAV_SLIDE 0
+#endif
+
 /* Palette (0.2.2): neutral grayscale, every value a multiple of 8 so R5/G6/B5 stay exactly neutral
- * in RGB565. Colour is reserved for temperature values on the stats tile (T_*), per the owner. */
+ * in RGB565. Colour is reserved for temperature values on the stats tile (T_*), the mic-muted badge and the bomb's
+ * kit-only/too-late, per the owner; the top bar's connection health (0.5.0-rc4) borrows T_WARM/T_HOT for warnings. */
 #define C_BG 0x000000
 #define C_CARD 0x181818
 #define C_BORDER 0x282828
@@ -24,11 +37,17 @@
 #define C_DOT_OFF 0x383838
 #define C_SEG_ON 0xf0f0f0  /* lit 7-segment */
 #define C_SEG_OFF 0x303030 /* unlit 7-segment: dim but visible ("half-lit") */
+/* The gaming tab's text (0.5.0-rc3, owner: "no light grey on grey"): on C_CARD, values 13.5:1, quiet values 7.5:1,
+ * labels 6.2:1 (WCAG; the sim checks every label there). */
+#define C_VALUE 0xe0e0e0 /* about 87 % white: pure white blooms on the IPS panel */
+#define C_QUIET 0xa8a8a8 /* a value slot with nothing coming */
+#define C_KEY 0x989898   /* labels */
 /* Temperature scale, the only colour in the UI. */
 #define T_COOL 0x99ffdd
 #define T_WARM 0xffcc66
 #define T_HOT 0xff6666
 
+LV_FONT_DECLARE(font_nav48); /* the page picker's icons (0.5.0-rc8) */
 LV_FONT_DECLARE(font_dig36);
 LV_FONT_DECLARE(font_dig56);
 LV_FONT_DECLARE(font_dig96);
@@ -89,11 +108,13 @@ LV_FONT_DECLARE(font_noto22);
 
 #define DEG "\xC2\xB0"
 
-/* The top bar (ui_bar.c): every tile's content starts below BAR_H, except the clock's. */
+/* The top bar (ui_bar.c): every tile's content starts below BAR_H, except the clock's. Each non-clock tile builds its
+ * own (bar_create(), first thing in its builder); the clock tile builds the sticky slots only (bar_create_sticky()). */
 #define BAR_H 40
-void bar_build(lv_obj_t *scr);
-lv_obj_t *bar_slot_add(bool sticky); /* a new status slot at the right end of the row; sticky = also on the clock */
-void bar_fade(int32_t scroll_x, int32_t clock_x);
+lv_obj_t *bar_create(lv_obj_t *tile);
+lv_obj_t *bar_create_sticky(lv_obj_t *tile);
+lv_obj_t *bar_slot_add(bool sticky); /* in ui_bar.c's build(): a new status slot at the right end of the row; sticky =
+                                      * also on the clock tile (NULL there for a non-sticky one) */
 void bar_tick(const struct tm *tm);
 void bar_net(float rx, float tx);
 void bar_stale(bool stale);
@@ -134,8 +155,15 @@ void controls_tile_show(const audio_t *a);
 
 void weather_tile_build(lv_obj_t *tile);
 
-void bomb_build(lv_obj_t *scr); /* the CS2 bomb overlay (ui_bomb.c), above everything */
-bool ui_bomb_showing(void);
-void ui_bomb_setting_changed(void); /* SET_BOMB changed: hide now, or show a live countdown */
 void weather_tile_show(const weather_t *w);
+
+void bomb_build(lv_obj_t *tile); /* the CS2 bomb countdown (ui_bomb.c), on the gaming tab */
+bool ui_bomb_showing(void);
+
+void gaming_tile_build(lv_obj_t *tile); /* the gaming tab (ui_gaming.c, 0.5.0) */
+void gaming_tile_tick(void);            /* ui.c's tick: the Dota clock and countdowns */
+void gaming_tile_refresh(void);         /* the bomb came or went: pick the view */
+bool gaming_tile_live(void);            /* a game client runs, or a bomb ticks: "Back to clock" waits */
+void ui_auto_gaming(bool start, bool bomb); /* ui.c: "Game auto-switch"; a game/bomb started, or a bomb ended */
+void ui_gaming_show(bool show);             /* ui.c: the gaming tab there (a game client runs) or not */
 

@@ -1,4 +1,4 @@
-/* Host renderer for the dash UI (0.4.0): draws tiles into a 480x480 RGB565 buffer and dumps raw frames.
+/* Host renderer for the dash UI (0.5.0): draws tiles into a 480x480 RGB565 buffer and dumps raw frames.
  * link.c is compiled in (host stubs in inc/), so real protocol lines go through the firmware's parser.
  * backlight.c and settings.c are linked too, against the LEDC, NVS and esp_timer fakes below (as
  * tools/sim-bedside does): boot fade-in, the brightness slider, its debounced NVS write and the reboot.
@@ -10,10 +10,19 @@
 #include <time.h>
 #include <assert.h>
 #include "lvgl.h"
+#include "src/misc/lv_area_private.h"
 #include "dash.h"
 #include "driver/ledc.h"
 #include "esp_timer.h"
 #include "nvs.h"
+void ui_mic_badge(bool muted); /* ui_priv.h */
+/* The navigation style (0.5.0-rc10, ui_priv.h): `make sim2` = menu (the default), `make sim2_slide` builds everything
+ * with -DCONFIG_DASH_NAV_SLIDE=1. Only the navigation tests differ; every other test runs in both. */
+#if defined(CONFIG_DASH_NAV_SLIDE) && CONFIG_DASH_NAV_SLIDE
+#define NAV_SLIDE 1
+#else
+#define NAV_SLIDE 0
+#endif
 
 char sim_tx_log[4096];
 int sim_baud, sim_first_tx_baud;
@@ -108,7 +117,7 @@ static int duty_log[8192], duty_n;
 static void run(int ms);
 static uint32_t tick_cb(void) { return now_ms; }
 static int tx, ty; static bool tdown;
-enum { TILE_SETTINGS, TILE_CONTROLS, TILE_CLOCK, TILE_STATS, TILE_WEATHER, TILE_COUNT }; /* ui.c's order (0.4.0) */
+enum { TILE_SETTINGS, TILE_CONTROLS, TILE_CLOCK, TILE_STATS, TILE_WEATHER, TILE_GAMING, TILE_COUNT }; /* ui.c's order (0.5.0) */
 static void touch_read(lv_indev_t *i, lv_indev_data_t *d) { d->point.x = tx; d->point.y = ty; d->state = tdown ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED; }
 static lv_obj_t *tv(void) { return lv_obj_get_child(lv_screen_active(), 0); }
 static int active_tile(void) { return lv_obj_get_index(lv_tileview_get_tile_active(tv())); }
@@ -164,6 +173,8 @@ static void feed(const char *line)
     memcpy(buf, line, n + 1);
     handle_line(buf, n);
 }
+
+static void feed_dota(int clock, const char *extra); /* the gaming tab's tests, below */
 
 static void tap(int x, int y)
 {
@@ -436,12 +447,14 @@ static void brightness_test(void)
     printf("brightness tests ok\n");
 }
 
-/* ---------- CS2 bomb overlay (`B` lines) ---------- */
-static lv_obj_t *bomb_ov(void) /* built on the first `B planted`, as the screen's last child; NULL before */
+/* ---------- CS2 bomb countdown on the gaming tab (`B` lines; an overlay over every tile before 0.5.0) ---------- */
+static lv_obj_t *gaming(void) { return lv_obj_get_child(tv(), TILE_GAMING); }
+static lv_obj_t *bomb_ov(void) /* the bomb view: the gaming tile's last child, built at boot */
 {
-    lv_obj_t *s = lv_screen_active();
-    lv_obj_t *o = lv_obj_get_child(s, (int32_t)lv_obj_get_child_count(s) - 1);
-    return lv_obj_get_width(o) == 480 && lv_obj_get_height(o) == 480 && lv_obj_get_child_count(o) == 7 ? o : NULL;
+    lv_obj_t *t = gaming();
+    lv_obj_t *o = lv_obj_get_child(t, (int32_t)lv_obj_get_child_count(t) - 1);
+    assert(lv_obj_get_width(o) == 480 && lv_obj_get_height(o) == 480 && lv_obj_get_child_count(o) == 7);
+    return o;
 }
 /* 0 title, 1 big seconds, 2 tenths, 3 hint, 4 the "± x.x s" line */
 static const char *bomb_text(int i)
@@ -451,7 +464,16 @@ static const char *bomb_text(int i)
                 : lv_obj_get_child(lv_obj_get_child(o, 1), i - 1);
     return lv_label_get_text(l);
 }
-static bool bomb_shown(void) { return bomb_ov() && !lv_obj_is_hidden(bomb_ov()); }
+static bool bomb_shown(void) { return !lv_obj_is_hidden(bomb_ov()); }
+/* Is a label with exactly this text under obj, and not hidden (it or an ancestor up to obj)? */
+static bool shows_text(lv_obj_t *obj, const char *text)
+{
+    if (lv_obj_is_hidden(obj)) return false;
+    if (lv_obj_check_type(obj, &lv_label_class)) return !strcmp(lv_label_get_text(obj), text);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++)
+        if (shows_text(lv_obj_get_child(obj, (int32_t)i), text)) return true;
+    return false;
+}
 static bool bomb_err_shown(void) { return !lv_obj_is_hidden(lv_obj_get_child(bomb_ov(), 6)); }
 static void bomb_expect(const char *s, const char *t, const char *hint)
 {
@@ -461,10 +483,11 @@ static void bomb_expect(const char *s, const char *t, const char *hint)
     }
 }
 
-/* Countdown on the panel's own clock; the hints switch early by the margin (rounded up to tenths); results for 3 s,
- * then back to the same tile. */
+/* Countdown on the panel's own clock; the hints switch early by the margin (rounded up to tenths); results for 3 s.
+ * 0.5.0: only on the gaming tab, in place of the CS2 view; nothing switches tiles, and swipes go through. */
 static void bomb_test(void)
 {
+    feed("G cs2 de_mirage");
     tile(TILE_STATS);
     feed(S_REAL);
     run(300);
@@ -475,11 +498,20 @@ static void bomb_test(void)
     feed("B planted 1300 40000 150 1"); /* joined 1.3 s late; measured margin 0.15 s -> 0.2 s */
     run(60);
     assert(bomb_shown() && !strcmp(bomb_text(0), "BOMB PLANTED"));
-    bomb_expect("38", ".6", "defuse without kit");
+#if NAV_SLIDE
+    shot("o0_bomb_sliding_in"); /* "Game auto-switch" (on): the stats tile with nothing over it, sliding away */
+#else
+    shot("o0_bomb_cut_in"); /* "Game auto-switch" (on): already on the gaming tab (0.5.0-rc8: a cut) */
+#endif
+    run(940);
+    assert(active_tile() == TILE_GAMING);
+    bomb_expect("37", ".7", "defuse without kit"); /* 40 - 1.3 - 1.0 */
     assert(bomb_err_shown() && !strcmp(bomb_text(4), "\xC2\xB1 0.2 s"));
-    shot("o1_bomb_38s");
-    swipe(400, 80, 200); /* the overlay swallows touches */
-    assert(active_tile() == TILE_STATS);
+    assert(!shows_text(gaming(), "CS2")); /* in place of the CS2 view */
+    shot("o1_bomb_37s");
+    swipe(80, 400, 200); /* not swallowed any more */
+    assert(active_tile() == TILE_WEATHER);
+    tile(TILE_GAMING);
 
     feed("B planted 0 40000 150 1"); /* a fresh plant: the zone edges sit 0.2 s early */
     run(29650); bomb_expect("10", ".3", "defuse without kit"); /* 10.35 s: 10.3 - 0.2 still covers 10 s */
@@ -495,8 +527,8 @@ static void bomb_test(void)
     bomb_expect("2", ".4", NULL); /* frozen at the time that was left */
     shot("o4_bomb_defused");
     run(2900); assert(bomb_shown());
-    run(200);  assert(!bomb_shown() && active_tile() == TILE_STATS); /* back to the stats tile, untouched */
-    shot("o6_back_to_stats");
+    run(200);  assert(!bomb_shown() && active_tile() == TILE_GAMING && shows_text(gaming(), "CS2: in menu"));
+    shot("o6_back_to_cs2");
 
     feed("B planted 0 40000 1050 0"); /* not measured yet: default 1.05 s -> 1.1 s early, no ± line */
     run(60); assert(!bomb_err_shown());
@@ -522,18 +554,25 @@ static void bomb_test(void)
     run(49900); assert(bomb_shown());
     run(200);   assert(!bomb_shown());
 
+    feed("G dota"); feed_dota(700, ",\"ro\":[5]"); run(60);
+    feed("B planted 0 40000 150 1"); run(60); /* a bomb takes the tab whatever G says */
+    assert(bomb_shown() && !shows_text(gaming(), "Roshan"));
+    feed("B clear over"); run(3100);
+    assert(!bomb_shown() && shows_text(gaming(), "Roshan"));
+    feed("G cs2 de_mirage"); run(60);
+
     sim_tx_log[0] = 0;
     feed("B planted soon"); feed("B planted 0 99 150 1"); feed("B planted 0 40000"); feed("B planted 0 40000 150 2");
     feed("B boom");
     assert(count("ERR bomb") == 5 && !bomb_shown());
-    printf("bomb overlay ok\n");
+    printf("bomb on the gaming tab ok\n");
 }
 
-/* ---------- the settings tile (0.4.0) ---------- */
-#define BOMB_CARD_Y 146  /* the bomb timer card: y 112..180 */
-#define HOME_CARD_Y 222  /* the back-to-clock card: y 188..256 */
-#define SLEEP_CARD_Y 298 /* the sleep-with-PC card: y 264..332 */
-#define INFO_CARD_Y 390  /* the info card: y 340..444 */
+/* ---------- the settings tile (0.4.0; 0.5.0: "Game auto-switch" in the bomb switch's place) ---------- */
+#define GAMESW_CARD_Y 146 /* the game auto-switch card: y 112..180 */
+#define HOME_CARD_Y 222   /* the back-to-clock card: y 188..256 */
+#define SLEEP_CARD_Y 298  /* the sleep-with-PC card: y 264..332 */
+#define INFO_CARD_Y 390   /* the info card: y 340..444 */
 #define SWITCH_X 418     /* the middle of the switches (x 388..448) */
 enum { INFO_FW, INFO_UP, INFO_RST, INFO_RAM, INFO_LINK }; /* the info card's name/value pairs, in build order */
 
@@ -583,8 +622,8 @@ static void settings_grey_test(const char *when)
     printf("settings tile, %s: %d non-grey pixels\n", when, bad);
     assert(bad == 0);
     for (size_t i = 0; i < sizeof states / sizeof states[0]; i++) {
-        lv_obj_t *objs[] = {switch_in(BOMB_CARD_Y), switch_in(HOME_CARD_Y), switch_in(SLEEP_CARD_Y),
-                            settings_card(BOMB_CARD_Y), settings_card(HOME_CARD_Y), settings_card(SLEEP_CARD_Y)};
+        lv_obj_t *objs[] = {switch_in(GAMESW_CARD_Y), switch_in(HOME_CARD_Y), switch_in(SLEEP_CARD_Y),
+                            settings_card(GAMESW_CARD_Y), settings_card(HOME_CARD_Y), settings_card(SLEEP_CARD_Y)};
         for (int k = 0; k < 6; k++) lv_obj_add_state(objs[k], states[i]);
         run(300); /* past any knob animation */
         lv_obj_invalidate(lv_screen_active()); lv_refr_now(NULL);
@@ -601,7 +640,7 @@ static void toggle(int y, int x)
 {
     int commits = sim_nvs_commits;
     tap(x, y);
-    assert(!strstr(sim_tx_log, "CMD") && sim_nvs_commits == commits); /* nothing to the PC; debounced */
+    assert(count("CMD ") == count("CMD art") && sim_nvs_commits == commits); /* nothing to the PC (a cover request aside); debounced */
 }
 
 /* Runs until the clock tile is active; returns how long that took. */
@@ -612,91 +651,80 @@ static int ms_until_clock(int max_ms)
     return now_ms - t0;
 }
 
-/* Defaults, the two switches (taps on the card and on the switch, NVS, reboot), the bomb switch's effect on the
- * overlay, back to clock (timing, touches, the overlay counting as activity), the info card. Leaves bomb on, home off. */
+static bool has_text(lv_obj_t *obj, const char *text);
+
+/* Defaults, the three switches (taps on the card and on the switch, NVS, reboot), 0.4.0's retired "bomb" key, back to
+ * clock (timing, touches, a live game on the gaming tab counting as activity), the info card. Leaves game auto-switch
+ * on, home off, sleep off. */
 static void settings_test(void)
 {
     feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0,\"micname\":\"HyperX SoloCast\"}");
     tile(TILE_SETTINGS);
-    assert(setting_get(SET_BOMB) == 1 && setting_get(SET_HOME) == 0 && setting_get(SET_SLEEP) == 1);
-    assert(!sim_nvs_str("bomb") && !sim_nvs_str("home") && !sim_nvs_str("sleep"));
-    assert(switch_on(BOMB_CARD_Y) && !switch_on(HOME_CARD_Y) && switch_on(SLEEP_CARD_Y));
+    assert(setting_get(SET_GAMESW) == 1 && setting_get(SET_HOME) == 0 && setting_get(SET_SLEEP) == 1);
+    assert(!sim_nvs_str("gamesw") && !sim_nvs_str("home") && !sim_nvs_str("sleep"));
+    assert(switch_on(GAMESW_CARD_Y) && !switch_on(HOME_CARD_Y) && switch_on(SLEEP_CARD_Y));
+    lv_obj_t *t = lv_obj_get_child(tv(), TILE_SETTINGS);
+    assert(!has_text(t, "Bomb timer") && has_text(t, "Game auto-switch") && has_text(t, "go to Gaming when a game starts")
+           && has_text(t, "Back to clock") && has_text(t, "Sleep with PC"));
     /* Swipes this tile cannot scroll (right, up, down) over a toggle card toggle nothing. */
     tx = 100; ty = HOME_CARD_Y; tdown = true; run(30);
-    for (int t = 0; t <= 200; t += 15) { tx = 100 + 300 * t / 200; run(15); }
+    for (int t2 = 0; t2 <= 200; t2 += 15) { tx = 100 + 300 * t2 / 200; run(15); }
     tdown = false; run(300);
     for (int dir = -1; dir <= 1; dir += 2) {
-        tx = 240; ty = BOMB_CARD_Y; tdown = true; run(30);
-        for (int t = 0; t <= 200; t += 15) { ty = BOMB_CARD_Y + dir * 30 * t / 200; run(15); }
+        tx = 240; ty = GAMESW_CARD_Y; tdown = true; run(30);
+        for (int t2 = 0; t2 <= 200; t2 += 15) { ty = GAMESW_CARD_Y + dir * 30 * t2 / 200; run(15); }
         tdown = false; run(300);
     }
-    assert(setting_get(SET_BOMB) == 1 && setting_get(SET_HOME) == 0 && active_tile() == TILE_SETTINGS);
+    assert(setting_get(SET_GAMESW) == 1 && setting_get(SET_SLEEP) == 1 && setting_get(SET_HOME) == 0 &&
+           active_tile() == TILE_SETTINGS);
     feed(S_REAL); run(2100);
     shot("p1_settings_defaults");
-    settings_grey_test("bomb on, home off, sleep on");
+    settings_grey_test("auto-switch on, home off, sleep on");
 
-    /* Bomb timer off: `B` lines are tracked, nothing is shown or even built, results neither. */
-    toggle(BOMB_CARD_Y, 120);
-    assert(setting_get(SET_BOMB) == 0 && !switch_on(BOMB_CARD_Y));
-    run(1600); assert(!strcmp(sim_nvs_str("bomb"), "0"));
-    feed("B planted 0 40000 150 1"); run(3000);
-    assert(bomb_ov() == NULL); /* never built while off */
-    feed("B clear defused"); run(100);
-    assert(bomb_ov() == NULL);
-    toggle(BOMB_CARD_Y, 120); /* on during the result: that bomb is over, nothing comes back */
-    assert(setting_get(SET_BOMB) == 1 && bomb_ov() == NULL);
-    run(3100);
-    toggle(BOMB_CARD_Y, 120);
-    assert(setting_get(SET_BOMB) == 0);
-    /* On mid-countdown: the overlay appears with the time that is left. */
-    feed("B planted 0 40000 150 1"); run(5000);
-    assert(bomb_ov() == NULL);
-    toggle(BOMB_CARD_Y, 120); /* the click lands 80 ms in, the tap ends 280 ms in: 34.72 s left */
-    assert(setting_get(SET_BOMB) == 1 && bomb_shown() && !strcmp(bomb_text(0), "BOMB PLANTED"));
-    bomb_expect("34", ".7", "defuse without kit");
-    assert(active_tile() == TILE_SETTINGS);
-    shot("o0_bomb_switched_on_mid_countdown");
-    run(1000); bomb_expect("33", ".7", "defuse without kit");
-    feed("B clear defused"); run(3100);
-    assert(!bomb_shown());
-    /* Off while it shows: a finger already on the card when the bomb is planted; the release switches it off and the
-     * overlay goes at once, back to the settings tile. */
-    tx = 120; ty = BOMB_CARD_Y; tdown = true; run(80);
-    feed("B planted 0 40000 150 1"); run(100);
-    assert(bomb_shown());
-    tdown = false; run(20); /* the next touch read */
-    assert(!bomb_shown() && setting_get(SET_BOMB) == 0 && active_tile() == TILE_SETTINGS);
-    run(1000); assert(!bomb_shown());
-    toggle(BOMB_CARD_Y, SWITCH_X); /* on again (a tap on the switch itself): still counting underneath */
-    assert(setting_get(SET_BOMB) == 1 && bomb_shown());
-    bomb_expect("38", ".6", "defuse without kit"); /* 40 - 0.1 - 0.02 - 1.0 - 0.28 = 38.6 */
-    feed("B clear exploded"); run(3100);
-    assert(!bomb_shown() && active_tile() == TILE_SETTINGS);
-    run(1600); assert(!strcmp(sim_nvs_str("bomb"), "1"));
+    /* 0.4.0's "bomb" key, stored off: ignored and left alone; the bomb still shows on the gaming tab. */
+    kv_set("bomb", "0");
+    settings_init();
+    assert(setting_get(SET_GAMESW) == 1 && setting_get(SET_HOME) == 0 && setting_get(SET_SLEEP) == 1);
+    feed("G cs2 de_mirage"); run(1000); /* CS2 starts: the gaming tab appears, "Game auto-switch" slides there */
+    assert(active_tile() == TILE_GAMING);
+    tile(TILE_SETTINGS);
+    feed("B planted 0 40000 150 1"); run(1000);
+    assert(bomb_shown() && active_tile() == TILE_GAMING); /* brought into view by "Game auto-switch" */
+    feed("B clear defused"); run(4000);
+    assert(!bomb_shown() && active_tile() == TILE_SETTINGS && !strcmp(sim_nvs_str("bomb"), "0")); /* and back */
+    feed("G none"); run(1000);
+    assert(active_tile() == TILE_SETTINGS); /* CS2 gone while elsewhere: the tab hides, nothing moves */
 
-    /* Back to clock on (a tap on its switch); bomb and sleep off for the render. Sleep stays off for the long silences
-     * below (dark_test() covers it). */
+    /* Auto-switch off and back to clock on (taps on their switches), sleep off (a tap on its card). Sleep stays off for
+     * the long silences below (dark_test() covers it). */
+    toggle(GAMESW_CARD_Y, SWITCH_X);
     toggle(HOME_CARD_Y, SWITCH_X);
-    toggle(BOMB_CARD_Y, 120);
     toggle(SLEEP_CARD_Y, 120);
-    assert(setting_get(SET_HOME) == 1 && switch_on(HOME_CARD_Y) && setting_get(SET_BOMB) == 0 && !switch_on(BOMB_CARD_Y));
-    assert(setting_get(SET_SLEEP) == 0 && !switch_on(SLEEP_CARD_Y));
+    assert(setting_get(SET_GAMESW) == 0 && !switch_on(GAMESW_CARD_Y) && setting_get(SET_HOME) == 1 && switch_on(HOME_CARD_Y)
+           && setting_get(SET_SLEEP) == 0 && !switch_on(SLEEP_CARD_Y));
     run(1600);
-    assert(!strcmp(sim_nvs_str("home"), "1") && !strcmp(sim_nvs_str("bomb"), "0") && !strcmp(sim_nvs_str("sleep"), "0"));
-    shot("p2_settings_bomb_off_home_on_sleep_off");
-    settings_grey_test("bomb off, home on, sleep off");
-    toggle(BOMB_CARD_Y, 120); /* bomb on again */
+    assert(!strcmp(sim_nvs_str("gamesw"), "0") && !strcmp(sim_nvs_str("home"), "1") && !strcmp(sim_nvs_str("sleep"), "0"));
+    shot("p2_settings_autoswitch_off_home_on_sleep_off");
+    settings_grey_test("auto-switch off, home on, sleep off");
+    toggle(GAMESW_CARD_Y, 120); /* auto-switch on again (a tap on its card) */
     run(1600);
     /* Reboot: all three come back, clamped to 0/1. */
-    settings_init(); assert(setting_get(SET_BOMB) == 1 && setting_get(SET_HOME) == 1 && setting_get(SET_SLEEP) == 0);
+    settings_init(); assert(setting_get(SET_GAMESW) == 1 && setting_get(SET_HOME) == 1 && setting_get(SET_SLEEP) == 0);
     kv_set("home", "7"); settings_init(); assert(setting_get(SET_HOME) == 1);
     kv_set("home", "1");
+    tap(440, 50); /* a touch on the brightness card's corner: nothing there, but it is the last touch */
+    assert(setting_get(SET_HOME) == 1 && active_tile() == TILE_SETTINGS); /* (a "CMD art" may go out meanwhile) */
+    run(1600);
 
     /* 60 s after the last touch on any other tile: a slide to the clock. */
-    int took = ms_until_clock(70000) + 1600 + 280 - 80; /* from the release of the tap that put bomb on */
+    int took = ms_until_clock(70000) + 1600 + 280 - 80; /* from the release of that tap */
     printf("back to clock: %d ms after the last touch\n", took);
     assert(took >= 59950 && took <= 60100);
+#if NAV_SLIDE
     assert(lv_obj_get_scroll_x(tv()) != TILE_CLOCK * 480); /* sliding, not jumping */
+#else
+    assert(lv_obj_get_scroll_x(tv()) == TILE_CLOCK * 480); /* 0.5.0-rc8: a cut, no slide */
+#endif
     run(600); assert(lv_obj_get_scroll_x(tv()) == TILE_CLOCK * 480 && active_tile() == TILE_CLOCK);
     run(120000); assert(active_tile() == TILE_CLOCK); /* the clock itself: nothing happens */
     /* A touch starts the minute again. */
@@ -707,19 +735,27 @@ static void settings_test(void)
     took = ms_until_clock(20000);
     printf("back to clock after a tap: %d ms more\n", took);
     assert(active_tile() == TILE_CLOCK && took >= 9700 && took <= 9900);
-    /* The bomb overlay counts as activity: no slide under it, and a whole minute after it hides. */
+    /* A game client on the gaming tab counts as activity (a bomb, a match, its summary after it): the minute starts
+     * when the client goes away and the panel has slid back. */
     run(1000);
     swipe(400, 80, 200); swipe(400, 80, 200); assert(active_tile() == TILE_WEATHER);
+    feed("G cs2 de_mirage"); run(1000); assert(active_tile() == TILE_GAMING);
     run(30000);
     feed("B planted 0 40000 150 1"); run(42000);
-    assert(bomb_shown() && active_tile() == TILE_WEATHER);
+    assert(bomb_shown() && active_tile() == TILE_GAMING);
     feed("B clear exploded");
     int t_clear = now_ms;
     while (bomb_shown()) run(5);
-    assert(now_ms - t_clear >= 3000 && now_ms - t_clear <= 3060 && active_tile() == TILE_WEATHER);
-    took = ms_until_clock(70000);
-    printf("back to clock after the overlay hid: %d ms\n", took);
+    assert(now_ms - t_clear >= 3000 && now_ms - t_clear <= 3060 && active_tile() == TILE_GAMING);
+    run(90000); assert(active_tile() == TILE_GAMING); /* CS2 still in its menu */
+    feed("G none"); run(1000); assert(active_tile() == TILE_WEATHER); /* gone: back where the switch came from */
+    took = ms_until_clock(70000) + 1000;
+    printf("back to clock %d ms after CS2 went away\n", took);
     assert(took >= 59900 && took <= 60100);
+    feed("G dota"); feed_dota(600, ""); run(1000); assert(active_tile() == TILE_GAMING); /* a Dota match starts */
+    run(90000); assert(active_tile() == TILE_GAMING);
+    feed("D{}"); run(90000); assert(active_tile() == TILE_GAMING); /* Dota in its menu: the summary stays */
+    feed("G none"); run(1000); assert(active_tile() == TILE_CLOCK);
 
     /* The info card refreshes only while its tile is active. */
     run(1000);
@@ -834,7 +870,7 @@ static void ready_again_test(void)
     assert(readies() == 0);
     run(1950); assert(readies() == 0);           /* 2.95 s since the last host line */
     run(100); assert(readies() == 1);            /* 3 s: READY again */
-    assert(strstr(sim_tx_log, "READY dash 0.4.0-sim heap int=40000/30000 min=35000 psram=7000000 lvgl_stack_free=0 rst=POWERON\n"));
+    assert(strstr(sim_tx_log, "READY dash 0.5.0-sim heap int=40000/30000 min=35000 psram=7000000 lvgl_stack_free=0 rst=POWERON\n"));
     run(2900); assert(readies() == 1);
     sim_reset_reason = ESP_RST_BROWNOUT;
     run(200); assert(readies() == 2);            /* then every 3 s */
@@ -850,7 +886,8 @@ static void ready_again_test(void)
     sim_tx_log[0] = 0;
     for (int i = 0; i < 300; i++) { feed(S_REAL); run(2000); } /* S gets no reply: the log only holds HEAP */
     printf("HEAP lines in 10 min: %d\n", count("HEAP int="));
-    assert(count("HEAP int=") == 2 && count("lvgl_stack_free=0 up=") == 2 && count("min rst=POWERON\n") == 2);
+    assert(count("HEAP int=") == 2 && count("lvgl_stack_free=0 up=") == 2 && count("min rst=POWERON fr=") == 2 &&
+           count("ms n=") == 2);
 }
 
 /* `th` (0.3.3): numbers clamped to 0..100, anything else (null, text, negative) = -1, at most CPU_TH_MAX kept. */
@@ -1058,7 +1095,876 @@ static void arc_gap_test(const char *when)
     }
 }
 
+
+/* ---------- the gaming tab (0.5.0): `G` and `D` lines ---------- */
+static void feed_dota(int clock, const char *extra) /* a D line in a match at `clock`, plus `extra` fields */
+{
+    char line[1200];
+    snprintf(line, sizeof line, "D{\"st\":\"game\",\"c\":%d,\"p\":0%s}", clock, extra);
+    feed(line);
+}
+
+/* Lines as host/dota.py sends them for host/test_dota.py's replays (same payloads, same clocks). */
+static const char *D_STATS = ",\"k\":[7,2,11],\"lh\":[143,12],\"g\":[512,604],\"nw\":12400,\"hd\":23456,\"hh\":1200";
+static const char *D_EARLY = ",\"dn\":[1,300],\"t\":[[\"Power\",360],[\"Bounty\",180],[\"Wisdom\",420],[\"Lotus\",180],"
+                             "[\"Stack\",173],[\"Neutral T1\",300],[\"Tormentor\",1200]],\"ro\":[5]";
+static const char *D_MID = ",\"dn\":[1,1500],\"t\":[[\"Power\",1440],[\"Bounty\",1440],[\"Wisdom\",1680],[\"Lotus\",1440],"
+                           "[\"Stack\",1433],[\"Neutral T3\",1500],[\"Tormentor\",null]],\"ro\":[3,1880,2060],\"ae\":1704";
+static const char *C_LIVE = "C{\"map\":\"de_mirage\",\"mo\":\"Competitive\",\"ph\":\"live\",\"sc\":[7,5],\"side\":\"CT\","
+                            "\"lb\":[1400,2400],\"k\":[12,8,3],\"mvp\":2,\"pts\":31,\"hs\":50,\"t\":1534}";
+static const char *L_BOTH =
+    "L{\"m\":[{\"g\":\"dota\",\"n\":\"Anti-Mage\",\"r\":\"win\",\"k\":[7,2,11],\"x\":[512,604],\"lh\":[143,12],\"nw\":12400,"
+    "\"hd\":23456,\"hh\":1200,\"d\":2412,\"at\":\"14.11.2026 21:43\"},{\"g\":\"cs2\",\"n\":\"de_mirage\",\"mo\":\"Competitive\","
+    "\"sc\":[13,9],\"r\":\"win\",\"k\":[21,15,4],\"mvp\":3,\"pts\":61,\"hs\":48,\"d\":2710,\"at\":\"14.11.2026 20:12\"}]}";
+
+static void feed_dota_stats(int clock, const char *map_part)
+{
+    char extra[1100];
+    snprintf(extra, sizeof extra, "%s%s", map_part, D_STATS);
+    feed_dota(clock, extra);
+}
+
+static lv_obj_t *find_text(lv_obj_t *obj, const char *text) /* the label showing exactly this text */
+{
+    if (lv_obj_check_type(obj, &lv_label_class)) return strcmp(lv_label_get_text(obj), text) ? NULL : obj;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++) {
+        lv_obj_t *l = find_text(lv_obj_get_child(obj, (int32_t)i), text);
+        if (l) return l;
+    }
+    return NULL;
+}
+
+static void tap_text(const char *text)
+{
+    lv_obj_t *l = find_text(gaming(), text);
+    assert(l && lv_obj_is_visible(l));
+    lv_area_t a;
+    lv_obj_get_coords(l, &a);
+    tap((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+}
+
+static void dump_texts(lv_obj_t *o) /* the texts shown under o, for a failing want() */
+{
+    if (lv_obj_is_hidden(o)) return;
+    if (lv_obj_check_type(o, &lv_label_class)) printf(" [%s]", lv_label_get_text(o));
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) dump_texts(lv_obj_get_child(o, (int32_t)i));
+}
+
+static void want(lv_obj_t *o, ...) /* every text (NULL-terminated) is shown under o */
+{
+    va_list ap;
+    va_start(ap, o);
+    for (const char *t; (t = va_arg(ap, const char *)) != NULL;) {
+        if (shows_text(o, t)) continue;
+        printf("gaming tab: \"%s\" is not shown; shown:", t);
+        dump_texts(o);
+        printf("\n");
+        assert(0);
+    }
+    va_end(ap);
+}
+
+/* Pixels that are neither neutral grey nor the warm amber of a countdown's last 15 s (R >= G >= B). */
+static int not_grey_or_amber(void)
+{
+    int n = 0;
+    for (int i = 0; i < 480 * 480; i++) {
+        int r = (fb[i] >> 11) * 255 / 31, g = (fb[i] >> 5 & 63) * 255 / 63, b = (fb[i] & 31) * 255 / 31;
+        unsigned r5 = fb[i] >> 11, g6 = fb[i] >> 5 & 63, b5 = fb[i] & 31;
+        bool grey = r5 == b5 && g6 + 2 >= 2 * r5 && g6 <= 2 * r5 + 2;
+        if (!grey && !(r >= g && g >= b)) n++;
+    }
+    return n;
+}
+
+static void grey_only(const char *what)
+{
+    lv_obj_invalidate(lv_screen_active()); lv_refr_now(NULL);
+    int bad = non_grey_pixels();
+    printf("gaming tab, %s: %d non-grey pixels\n", what, bad);
+    assert(bad == 0);
+}
+
+/* WCAG contrast of a text against its own background (the nearest ancestor that paints one; the screen is black). */
+static double lum(uint32_t c)
+{
+    double v[3];
+    for (int i = 0; i < 3; i++) {
+        double x = ((c >> (16 - 8 * i)) & 0xff) / 255.0;
+        v[i] = x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4);
+    }
+    return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+}
+static double ratio(uint32_t a, uint32_t b)
+{
+    double x = lum(a) + 0.05, y = lum(b) + 0.05;
+    return x > y ? x / y : y / x;
+}
+static uint32_t bg_of(lv_obj_t *o)
+{
+    for (lv_obj_t *p = lv_obj_get_parent(o); p; p = lv_obj_get_parent(p))
+        if (lv_obj_get_style_bg_opa(p, 0) >= LV_OPA_COVER) return lv_color_to_u32(lv_obj_get_style_bg_color(p, 0)) & 0xffffff;
+    return 0x000000;
+}
+LV_FONT_DECLARE(font_num40);
+LV_FONT_DECLARE(font_val28);
+static double min_value = 99, min_label = 99;
+/* Every text shown on the gaming tab (the bomb's unchanged view aside): values (font_val28, font_num40) >= 7:1, labels
+ * and icons >= 4.5:1 against their own background. */
+static int contrast_walk(lv_obj_t *o)
+{
+    if (o == bomb_ov() || lv_obj_is_hidden(o)) return 0;
+    if (lv_obj_check_type(o, &lv_label_class)) {
+        if (!lv_label_get_text(o)[0]) return 0;
+        const lv_font_t *f = lv_obj_get_style_text_font(o, 0);
+        bool value = f == &font_val28 || f == &font_num40;
+        uint32_t fg = lv_color_to_u32(lv_obj_get_style_text_color(o, 0)) & 0xffffff, bg = bg_of(o);
+        double r = ratio(fg, bg);
+        if (value && r < min_value) min_value = r;
+        if (!value && r < min_label) min_label = r;
+        if (r < (value ? 7.0 : 4.5)) {
+            printf("  \"%s\": %06x on %06x, %.2f:1 (needs %s)\n", lv_label_get_text(o), fg, bg, r, value ? "7" : "4.5");
+            return 1;
+        }
+        return 0;
+    }
+    int n = 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) n += contrast_walk(lv_obj_get_child(o, (int32_t)i));
+    return n;
+}
+static void contrast_check(lv_obj_t *g)
+{
+    int bad = contrast_walk(g);
+    printf("gaming tab contrast: values >= %.2f:1, labels >= %.2f:1 so far\n", min_value, min_label);
+    assert(bad == 0);
+}
+
+#if !NAV_SLIDE
+/* ---------- 0.5.0-rc8/rc9: the page picker (a swipe up opens it), instant swipe cuts, no click from a drag ---------- */
+static lv_obj_t *nav_picker(void) { return lv_obj_get_child(lv_screen_active(), 1); }
+static bool picker_open(void) { return !lv_obj_is_hidden(nav_picker()); }
+static lv_obj_t *pick_btn(int t) { return lv_obj_get_child(nav_picker(), t); }
+/* A swipe from bottom to top (x 240, y 450 -> 210): opens the picker. */
+static void swipe_up(void)
+{
+    tx = 240; ty = 450; tdown = true; run(30);
+    for (int y = 450; y >= 210; y -= 30) { ty = y; run(15); }
+    tdown = false; ty = 240; run(300);
+}
+static void picker_close(void) { tap(240, 30); } /* outside the buttons */
+static void pick_tap(int t)
+{
+    lv_area_t c;
+    lv_obj_get_coords(pick_btn(t), &c);
+    tap((c.x1 + c.x2) / 2, (c.y1 + c.y2) / 2);
+}
+/* A slow drag (1-3 px per 15 ms read: under LVGL's gesture speed) from x0,y0 to x1,y1. */
+static void drag_slow(int x0, int y0, int x1, int y1)
+{
+    sim_tx_log[0] = 0;
+    int steps = (abs(x1 - x0) > abs(y1 - y0) ? abs(x1 - x0) : abs(y1 - y0)) / 2;
+    tx = x0; ty = y0; tdown = true; run(30);
+    for (int i = 1; i <= steps; i++) { tx = x0 + (x1 - x0) * i / steps; ty = y0 + (y1 - y0) * i / steps; run(15); }
+    tdown = false; run(300);
+}
+static lv_obj_t *find_class(lv_obj_t *o, const lv_obj_class_t *cls)
+{
+    if (lv_obj_check_type(o, cls)) return o;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        lv_obj_t *r = find_class(lv_obj_get_child(o, (int32_t)i), cls);
+        if (r) return r;
+    }
+    return NULL;
+}
+static const char *const page_names[] = {"Settings", "Controls", "Clock", "Stats", "Weather", "Gaming"};
+
+/* The picker as shown: the visible buttons in their rows, exactly one highlighted (the current page), every text
+ * readable (names >= 7:1, icons >= 4.5:1 on their button). Returns the number of buttons. */
+static int picker_expect(int cur, bool gaming_there)
+{
+    int n = 0, lit = 0;
+    for (int t = 0; t < TILE_COUNT; t++) {
+        lv_obj_t *b = pick_btn(t);
+        assert(!lv_obj_is_hidden(b)); /* every page has its button; Gaming greyed out without a game (0.5.0-rc9) */
+        bool there = t != TILE_GAMING || gaming_there;
+        lv_area_t c;
+        lv_obj_get_coords(b, &c);
+        assert(c.y1 >= 0 && c.y2 < 480 && c.x1 >= 0 && c.x2 < 480);
+        bool on = lv_obj_get_style_outline_width(b, 0) == 1 && (lv_color_to_u32(lv_obj_get_style_border_color(b, 0)) & 0xffffff) == 0xe8e8e8; /* C_ACCENT */
+        lit += on;
+        assert(on == (t == cur));
+        assert(!strcmp(lv_label_get_text(lv_obj_get_child(b, 1)), page_names[t]));
+        uint32_t bg = lv_color_to_u32(lv_obj_get_style_bg_color(b, 0)) & 0xffffff;
+        for (int k = 0; k < 2; k++) {
+            uint32_t fg = lv_color_to_u32(lv_obj_get_style_text_color(lv_obj_get_child(b, k), 0)) & 0xffffff;
+            if (!there) { /* greyed out: C_DIM on the plain card */
+                assert(fg == 0x585858 && bg == 0x181818);
+                continue;
+            }
+            double r = ratio(fg, bg);
+            if (r < (k ? 7.0 : 4.5)) printf("  picker %s %s: %06x on %06x, %.2f:1\n", page_names[t], k ? "name" : "icon", fg, bg, r);
+            assert(r >= (k ? 7.0 : 4.5));
+        }
+        n += there;
+    }
+    assert(lit == 1);
+    return n; /* the pages that can be picked */
+}
+
+static void nav_test(void)
+{
+    lv_display_t *d = lv_display_get_default();
+    setting_set(SET_HOME, 0);
+    setting_set(SET_GAMESW, 1);
+    feed("G none"); feed(S_REAL); feed(W_REAL); run(1000);
+
+    /* Nothing at the bottom (0.5.0-rc9): the screen holds the tileview and the hidden picker only. */
+    assert(lv_obj_get_child_count(lv_screen_active()) == 2 && !picker_open());
+
+    /* Open from the clock (a swipe up): 5 pages to pick (no game: Gaming greyed out), the clock highlighted; a tap on
+     * Gaming does nothing, a swipe up while open does nothing, a tap outside the buttons closes; nothing switches. */
+    tile(TILE_CLOCK);
+    swipe_up();
+    assert(picker_open() && active_tile() == TILE_CLOCK && picker_expect(TILE_CLOCK, false) == 5);
+    shot("nav_picker_from_clock_5_pages");
+    pick_tap(TILE_GAMING); assert(picker_open() && active_tile() == TILE_CLOCK); /* greyed out: nothing */
+    swipe_up(); assert(picker_open());
+    picker_close(); assert(!picker_open() && active_tile() == TILE_CLOCK);
+    /* Choosing: an instant switch, the picker closed; the current page just closes it. */
+    swipe_up(); pick_tap(TILE_STATS);
+    assert(active_tile() == TILE_STATS && lv_obj_get_scroll_x(tv()) == TILE_STATS * 480 && !picker_open());
+    swipe_up(); assert(picker_expect(TILE_STATS, false) == 5);
+    shot("nav_picker_from_stats_5_pages");
+    pick_tap(TILE_STATS); assert(active_tile() == TILE_STATS && !picker_open());
+    for (int t = 0; t < TILE_GAMING; t++) { swipe_up(); pick_tap(t); assert(active_tile() == t && !picker_open()); }
+    printf("nav: picker with 5 pages ok\n");
+
+    /* With a game (the auto-switch off, so the tab just appears): 6 pages; Gaming highlighted from there. */
+    setting_set(SET_GAMESW, 0);
+    tile(TILE_STATS);
+    feed("G cs2 de_mirage"); run(1000);
+    assert(active_tile() == TILE_STATS && !lv_obj_is_hidden(gaming()));
+    swipe_up(); assert(picker_expect(TILE_STATS, true) == 6);
+    shot("nav_picker_from_stats_6_pages");
+    pick_tap(TILE_GAMING); assert(active_tile() == TILE_GAMING && !picker_open());
+    swipe_up(); assert(picker_expect(TILE_GAMING, true) == 6);
+    shot("nav_picker_from_gaming_6_pages");
+    picker_close();
+    tile(TILE_CLOCK);
+    swipe_up(); assert(picker_expect(TILE_CLOCK, true) == 6);
+    shot("nav_picker_from_clock_6_pages");
+    /* The tab going away while the picker is open: its button greys out. */
+    feed("G none"); run(200);
+    assert(picker_open() && picker_expect(TILE_CLOCK, false) == 5);
+    picker_close();
+    printf("nav: picker with 6 pages, the tab coming and going ok\n");
+
+    /* Switches from elsewhere are instant and close the picker: the auto-switch, its return, "Back to clock". */
+    setting_set(SET_GAMESW, 1);
+    tile(TILE_WEATHER);
+    swipe_up(); assert(picker_open());
+    feed("G cs2 de_mirage");
+    assert(active_tile() == TILE_GAMING && lv_obj_get_scroll_x(tv()) == TILE_GAMING * 480 && !picker_open());
+    swipe_up(); assert(picker_open());
+    feed("G none");
+    assert(active_tile() == TILE_WEATHER && lv_obj_is_hidden(gaming()) && !picker_open());
+    setting_set(SET_HOME, 1);
+    tile(TILE_STATS); run(100);
+    swipe_up(); assert(picker_open());
+    int took = ms_until_clock(70000);
+    assert(active_tile() == TILE_CLOCK && lv_obj_get_scroll_x(tv()) == TILE_CLOCK * 480 && !picker_open());
+    printf("nav: back to clock after %d ms, instant, picker closed\n", took);
+    setting_set(SET_HOME, 0);
+
+    /* Swipes cut at once, mid-touch (the content never follows the finger), both ways; no wrap at either end; a
+     * hidden gaming tab is not there; nothing while the picker is open. */
+    tile(TILE_CLOCK);
+    tx = 400; ty = 240; tdown = true; run(30);
+    for (int x = 400; x >= 300; x -= 20) { tx = x; run(15); assert(lv_obj_get_scroll_x(tv()) % 480 == 0); }
+    assert(active_tile() == TILE_STATS); /* cut before the finger lifts */
+    tdown = false; run(300); assert(active_tile() == TILE_STATS);
+    swipe(80, 400, 200); assert(active_tile() == TILE_CLOCK);
+    swipe(80, 400, 200); swipe(80, 400, 200); assert(active_tile() == TILE_SETTINGS);
+    swipe(80, 400, 200); assert(active_tile() == TILE_SETTINGS);
+    tile(TILE_WEATHER); swipe(400, 80, 200); assert(active_tile() == TILE_WEATHER);
+    setting_set(SET_GAMESW, 0); feed("G cs2 de_mirage"); run(500);
+    swipe(400, 80, 200); assert(active_tile() == TILE_GAMING);
+    swipe(400, 80, 200); assert(active_tile() == TILE_GAMING);
+    swipe(80, 400, 200); assert(active_tile() == TILE_WEATHER);
+    feed("G none"); run(500); setting_set(SET_GAMESW, 1);
+    tile(TILE_CLOCK); swipe_up();
+    swipe(400, 80, 200); assert(active_tile() == TILE_CLOCK && picker_open()); /* no click either: still open */
+    picker_close(); assert(!picker_open());
+    printf("nav: swipe cuts and edges ok\n");
+
+    /* A swipe from bottom to top opens the picker (0.5.0-rc9), on any page; started on a button it does not click it. */
+    for (int t = TILE_SETTINGS; t <= TILE_WEATHER; t++) {
+        tile(t); sim_tx_log[0] = 0;
+        int y0 = t == TILE_CONTROLS ? 360 : 450; /* the controls tile: from on the mic card */
+        tx = 240; ty = y0; tdown = true; run(30);
+        for (int y = y0; y >= y0 - 240; y -= 30) { ty = y; run(15); }
+        tdown = false; ty = 240; run(300);
+        assert(picker_open() && active_tile() == t && count("CMD ") == count("CMD art"));
+        picker_close(); assert(!picker_open());
+    }
+    printf("nav: swipe up opens the picker ok\n");
+
+    /* A drag that starts on a button never clicks it: slow (no swipe) or fast (a swipe), any direction. Taps still do. */
+    tile(TILE_CONTROLS);
+    tap(240, 140); assert(count("CMD out") == 1);
+    drag_slow(240, 140, 240, 170); assert(count("CMD ") == count("CMD art") && active_tile() == TILE_CONTROLS);
+    drag_slow(200, 140, 230, 140); assert(count("CMD ") == count("CMD art") && active_tile() == TILE_CONTROLS);
+    sim_tx_log[0] = 0;
+    swipe(300, 60, 200); assert(count("CMD ") == count("CMD art") && active_tile() == TILE_CLOCK);
+    tile(TILE_CONTROLS);
+    tap(240, 350); assert(count("CMD mic") == 1);
+    drag_slow(240, 350, 270, 330); assert(count("CMD ") == count("CMD art"));
+    media_t m = {.present = true, .playing = true, .pos = 10, .len = 640};
+    strcpy(m.title, "A title"); strcpy(m.artist, "Nobody"); strcpy(m.player, "mpv");
+    tile(TILE_CLOCK); ui_show_media(&m); run(300);
+    tap(310, 422); assert(count("CMD prev") == 1);
+    drag_slow(310, 422, 330, 400); assert(count("CMD ") == count("CMD art"));
+    ui_show_media(&(media_t){0}); run(300);
+    /* ... the picker's buttons and its background too. */
+    swipe_up(); assert(picker_open());
+    lv_area_t c; lv_obj_get_coords(pick_btn(TILE_STATS), &c);
+    drag_slow((c.x1 + c.x2) / 2, (c.y1 + c.y2) / 2, (c.x1 + c.x2) / 2 + 30, (c.y1 + c.y2) / 2);
+    assert(picker_open() && active_tile() == TILE_CLOCK);
+    drag_slow(240, 30, 270, 40); assert(picker_open()); /* a drag outside the buttons does not close it */
+    picker_close(); assert(!picker_open());
+    /* The brightness slider keeps its sideways drags: the level moves, the page stays. */
+    tile(TILE_SETTINGS);
+    lv_obj_t *s = find_class(lv_obj_get_child(tv(), TILE_SETTINGS), &lv_slider_class);
+    assert(s);
+    lv_obj_get_coords(s, &c);
+    int before = setting_get(SET_BRIGHT), y = (c.y1 + c.y2) / 2;
+    tx = c.x1 + 20; ty = y; tdown = true; run(30);
+    for (int x = c.x1 + 20; x <= c.x2 - 10; x += 24) { tx = x; run(15); }
+    tdown = false; run(300);
+    assert(active_tile() == TILE_SETTINGS && setting_get(SET_BRIGHT) != before);
+    setting_set(SET_BRIGHT, before); run(1700);
+    printf("nav: no click from a drag, the slider keeps its drags ok\n");
+    (void)d;
+    printf("navigation ok\n");
+}
+
+#endif /* !NAV_SLIDE */
+
+/* rc5: the swipe frame times since the last HEAP line (ui_frame_stats()), then a fresh window. Runs after every render
+ * the pixel diff against rc4 compares (the last thing before "done"), so their timeline (the media title's marquee,
+ * the clock) is rc4's. Sim time stands still
+ * while a frame renders (fr 0 ms), so frames come one refresh period (LV_DEF_REFR_PERIOD, 15 ms) apart. */
+static void frame_stats_test(void)
+{
+    char fr[64];
+    tile(TILE_STATS);
+    ui_frame_stats(fr, sizeof fr);
+    swipe(400, 80, 200);
+    assert(active_tile() == TILE_WEATHER);
+    ui_frame_stats(fr, sizeof fr);
+    int p50, p95, mx, i50, i95, imx, n = 0;
+    assert(sscanf(fr, "fr=%d/%d/%dms iv=%d/%d/%dms n=%d", &p50, &p95, &mx, &i50, &i95, &imx, &n) == 7);
+    printf("swipe frame stats: %s\n", fr);
+#if NAV_SLIDE
+    assert(n >= 10 && p50 == 0 && mx == 0 && i50 == 15 && i95 == 15 && imx == 15); /* the drag and the settle */
+#else
+    /* 0.5.0-rc8: a swipe is a cut, one frame (fr = its render; no back-to-back frames, so no intervals). */
+    assert(n == 1 && p50 == 0 && mx == 0 && i50 == 0 && imx == 0);
+#endif
+    ui_frame_stats(fr, sizeof fr);
+    assert(!strcmp(fr, "fr=0/0/0ms iv=0/0/0ms n=0"));
+    run(5000); ui_frame_stats(fr, sizeof fr); /* the 1 s ticks without a swipe add nothing */
+    assert(!strcmp(fr, "fr=0/0/0ms iv=0/0/0ms n=0"));
+    tile(TILE_STATS);
+}
+
+#if NAV_SLIDE
+static int pages_shown(void) /* the page dots on screen */
+{
+    lv_obj_t *row = lv_obj_get_child(lv_screen_active(), 1); /* after the tileview (rc5: no bar above it) */
+    int n = 0;
+    assert(lv_obj_get_child_count(row) == TILE_COUNT);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(row); i++) n += !lv_obj_is_hidden(lv_obj_get_child(row, (int32_t)i));
+    return n;
+}
+#else
+static int pages_shown(void) /* the pages there are (the tiles not hidden; the picker greys out the others) */
+{
+    int n = 0;
+    for (int t = 0; t < TILE_COUNT; t++) n += !lv_obj_is_hidden(lv_obj_get_child(tv(), t));
+    return n;
+}
+#endif
+
+/* The gaming tab: CS2 in its menu, in a match, after it (its last match, also one left early); Dota in its menu, early,
+ * mid (Roshan from an event, the Aegis), a tapped window, paused, hero selection, after it; large white text; the
+ * clock running on its own; the Roshan tap; malformed lines. */
+static void gaming_test(void)
+{
+    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0,\"micname\":\"HyperX SoloCast\"}");
+    feed(S_REAL);
+    lv_obj_t *g = gaming();
+    contrast_check(g);
+    feed("G none"); run(1000);
+    tile(TILE_WEATHER);
+    assert(lv_obj_is_hidden(g) && pages_shown() == 5);
+    shot("y0_no_game_no_tab");
+    feed("G cs2"); run(1000);
+    assert(!lv_obj_is_hidden(g) && pages_shown() == 6 && active_tile() == TILE_GAMING); /* appeared, slid there */
+    want(g, "CS2: in menu", NULL);
+    shot("y1_gaming_cs2_menu");
+    feed(C_LIVE); run(100);
+    want(g, "de_mirage", "25:34", "Competitive", "CT (you)", "T", "7", "5", "Loss bonus", "$1400", "$2400", "K / D / A",
+         "12/8/3", "MVPs", "2", "Score", "31", "Headshots", "50 %", NULL);
+    assert(!shows_text(g, "CS2: in menu"));
+    shot("y2_gaming_cs2_live");
+    grey_only("CS2 live");
+    contrast_check(g);
+    run(5000);
+    want(g, "25:39", NULL); /* the match clock runs on */
+    feed("C{\"map\":\"de_ancient\",\"mo\":\"Competitive\",\"ph\":\"warmup\",\"side\":\"T\",\"ser\":[1,0,2],\"k\":[0,0,0]}"); run(100);
+    want(g, "de_ancient", "Competitive, warmup, maps 1 : 0 of Bo3", "T (you)", "--", NULL);
+    feed("C{}"); run(100);
+    want(g, "CS2: in menu", NULL); /* no match seen yet */
+    feed(L_BOTH); run(100);
+    want(g, "Last match, CS2 Competitive", "de_mirage", "Win", "Ended 14.11.2026 20:12 after 45:10", "Rounds", "13 : 9",
+         "21/15/4", "3", "48 %", "61", NULL);
+    shot("y3_gaming_cs2_last_match");
+    contrast_check(g);
+    feed("L{\"m\":[{\"g\":\"cs2\",\"n\":\"de_nuke\",\"mo\":\"Wingman\",\"sc\":[3,3],\"r\":\"left\",\"k\":[4,6,1],\"mvp\":0,"
+         "\"d\":600,\"at\":\"14.11.2026 22:05\"}]}");
+    run(100);
+    want(g, "Last match, CS2 Wingman", "de_nuke", "Left", "3 : 3", "4/6/1", "Ended 14.11.2026 22:05 after 10:00", NULL);
+    shot("y4_gaming_cs2_left_early");
+
+    /* Dota. */
+    feed("G dota"); run(100);
+    want(g, "Dota 2: in menu", NULL); /* no D yet, no Dota match in L */
+    shot("y5_gaming_dota_menu");
+    feed_dota_stats(130, D_EARLY); run(100);
+    /* every timer in its own slot, in the toml's order */
+    want(g, "2:10", "Night in", "2:50", "Power", "3:50", "Bounty", "0:50", "Wisdom", "4:50", "Lotus", "Stack", "0:43",
+         "Neutral T1", "Tormentor", "17:50", "Roshan", "alive", "Killed", "Aegis", "\xE2\x80\x93", "K / D / A", "7/2/11",
+         "GPM / XPM", "512/604", "Net worth", "12.4k", NULL);
+    assert(!shows_text(g, "Dota 2: in menu") && !shows_text(g, "143/12") && !shows_text(g, "23.4k")); /* summary only */
+    lv_obj_t *power = find_text(g, "Power"), *torm = find_text(g, "Tormentor");
+    shot("y6_gaming_dota_early");
+    grey_only("Dota early");
+    contrast_check(g);
+    run(5000);
+    want(g, "2:15", "2:45", "0:38", "0:45", NULL); /* the clock and the countdowns run on */
+    sim_tx_log[0] = 0;
+    tap_text("Killed");
+    assert(strstr(sim_tx_log, "CMD rosh\n"));
+    feed_dota_stats(1421, D_MID); run(100); /* 23:41: a Roshan kill event at 23:20, the Aegis at 23:24 */
+    want(g, "23:41", "Stack", "0:12", "Power", "0:19", "Bounty", "Neutral T3", "1:19", "Tormentor", "\xE2\x80\x93", "Roshan",
+         "7:39 \xE2\x80\x93 10:39", "Aegis", "4:43", NULL);
+    assert(!shows_text(g, "Killed"));
+    assert((lv_color_to_u32(lv_obj_get_style_text_color(find_text(g, "0:12"), 0)) & 0xffffff) == 0xffcc66); /* amber */
+    assert((lv_color_to_u32(lv_obj_get_style_text_color(find_text(g, "1:19"), 0)) & 0xffffff) == 0xe0e0e0);
+    assert(find_text(g, "Power") == power && find_text(g, "Tormentor") == torm); /* the slots never moved */
+    lv_area_t pa, ta;
+    lv_obj_get_coords(power, &pa);
+    lv_obj_get_coords(torm, &ta);
+    assert(pa.y1 < ta.y1); /* Power above Tormentor, as in the toml, though Tormentor is done and Power not */
+    shot("y7_gaming_dota_mid");
+    lv_obj_invalidate(lv_screen_active()); lv_refr_now(NULL);
+    printf("gaming tab, Dota mid game: %d pixels neither grey nor the countdown amber\n", not_grey_or_amber());
+    assert(not_grey_or_amber() == 0);
+    run(12000);
+    want(g, "23:53", "0:00", NULL); /* the stack second */
+    feed("D{\"st\":\"game\",\"c\":1440,\"p\":1,\"dn\":[1,1500],\"t\":[[\"Power\",1440]],\"ro\":[3,1880,2060]}");
+    run(5000);
+    want(g, "24:00", "Paused", NULL);
+    feed("D{\"st\":\"game\",\"c\":1440,\"p\":0,\"dn\":[1,1500],\"t\":[[\"Power\",1560]],\"ro\":[3,1880,2060]}");
+    run(2100);
+    want(g, "24:02", "Night in", "0:58", NULL);
+    feed_dota_stats(1500, ",\"dn\":[0,1800],\"t\":[[\"Power\",1560],[\"Bounty\",1620],[\"Stack\",1553]],\"ro\":[4,1980,2160],\"ae\":1800");
+    run(100);
+    want(g, "8:00 \xE2\x80\x93 11:00", "Aegis", "5:00", "Clear", "Day in", NULL);
+    shot("y8_gaming_dota_rosh_tapped");
+    sim_tx_log[0] = 0;
+    tap_text("Clear");
+    assert(strstr(sim_tx_log, "CMD rosh\n"));
+    feed("D{\"st\":\"pick\",\"c\":0,\"p\":0}"); run(100);
+    want(g, "Hero selection", "0:00", NULL);
+    contrast_check(g);
+    feed("D{\"st\":\"pre\",\"c\":-75,\"p\":0,\"dn\":[1,300],\"t\":[[\"Bounty\",0]],\"ro\":[5]}"); run(100);
+    want(g, "-1:15", "Bounty", "1:15", NULL);
+    feed(L_BOTH); /* the host's L after the match ended */
+    feed("D{\"st\":\"post\",\"c\":2412,\"p\":0}"); run(100);
+    want(g, "Last match, Dota 2", "Anti-Mage", "Win", "Ended 14.11.2026 21:43 after 40:12", "7/2/11", "512/604", "143/12",
+         "12.4k", "Damage dealt", "23.4k", "Healing", "1200", NULL);
+    shot("y9_gaming_dota_last_match");
+    grey_only("Dota last match");
+    contrast_check(g);
+    feed("L{\"m\":[{\"g\":\"dota\",\"n\":\"Io\",\"r\":\"left\",\"k\":[0,1,2],\"d\":300,\"at\":\"14.11.2026 22:30\"}]}"); run(100);
+    want(g, "Io", "Left", "0/1/2", "--", "Ended 14.11.2026 22:30 after 5:00", NULL);
+    assert(!shows_text(g, "Damage dealt")); /* only what the game sent */
+    shot("y10_gaming_dota_left_early");
+    feed("D{}"); run(100);
+    want(g, "Io", NULL); /* back in the menu: the last match stays */
+
+    /* Malformed lines: ERR, nothing breaks. */
+    sim_tx_log[0] = 0;
+    feed("D"); feed("Dnope"); feed("D[1]"); feed("G"); feed("G chess"); feed("Lnope"); feed("L{\"m\":7}"); feed("Cnope");
+    feed("C[2]");
+    feed("D{\"st\":5,\"c\":\"x\",\"t\":{\"a\":1},\"ro\":\"up\",\"k\":[1],\"g\":null}");
+    feed("C{\"sc\":\"x\",\"side\":4,\"lb\":[\"a\"],\"k\":7,\"ser\":[1]}");
+    run(100);
+    printf("malformed gaming lines -> %s", sim_tx_log);
+    assert(count("ERR json") == 6 && count("ERR game") == 2);
+    feed("G none"); run(1000);
+    assert(lv_obj_is_hidden(g) && active_tile() != TILE_GAMING);
+    printf("gaming tab ok\n");
+}
+
+/* "Game auto-switch" (default on) and the tab coming and going with the game client: CS2 starting slides there; a
+ * match ending stays; the client going away slides back and hides the tab; a swipe away sticks; a bomb comes and goes;
+ * a Dota match going in progress; off, nothing slides in (and a tab that goes from under the owner still slides out);
+ * 500 appear/hide cycles leave the heap as it was. */
+static void auto_switch_test(void)
+{
+    assert(setting_get(SET_GAMESW) == 1);
+    setting_set(SET_HOME, 0);
+    lv_obj_t *g = gaming();
+    feed("G none"); feed(S_REAL);
+    run(1000);
+    tile(TILE_STATS);
+    assert(lv_obj_is_hidden(g) && pages_shown() == 5);
+#if NAV_SLIDE
+    feed("G cs2 de_mirage"); run(100); /* CS2 starts: the tab appears and the panel slides there, not a jump */
+    int x = lv_obj_get_scroll_x(tv());
+    assert(x > TILE_STATS * 480 && x < TILE_GAMING * 480 && pages_shown() == 6);
+    shot("z0_auto_switch_sliding");
+    run(900); assert(active_tile() == TILE_GAMING && lv_obj_get_scroll_x(tv()) == TILE_GAMING * 480);
+#else
+    feed("G cs2 de_mirage"); /* CS2 starts: the tab appears and the panel cuts there at once (0.5.0-rc8: no slide) */
+    assert(active_tile() == TILE_GAMING && lv_obj_get_scroll_x(tv()) == TILE_GAMING * 480 && pages_shown() == 6);
+    run(100);
+    shot("z0_auto_switch_cut");
+    run(900); assert(active_tile() == TILE_GAMING);
+#endif
+    feed("G cs2 de_mirage"); feed("G cs2 de_dust2"); run(1000); assert(active_tile() == TILE_GAMING);
+    feed(C_LIVE); feed("C{}"); run(1000); assert(active_tile() == TILE_GAMING); /* the match ended: stay */
+#if NAV_SLIDE
+    feed("G none"); run(100);
+    assert(!lv_obj_is_hidden(g)); /* sliding back first */
+    run(900); assert(active_tile() == TILE_STATS && lv_obj_is_hidden(g) && pages_shown() == 5);
+#else
+    feed("G none"); /* back where the switch came from, the tab hidden, at once (hide_pending, re-entrant) */
+    assert(active_tile() == TILE_STATS && lv_obj_is_hidden(g) && pages_shown() == 5);
+    run(1000);
+#endif
+    tile(TILE_WEATHER);
+    swipe(400, 80, 200); assert(active_tile() == TILE_WEATHER); /* nothing past the weather tile */
+    printf("auto-switch: in, stay at the match's end, out with the client\n");
+
+    /* No yanking: swiped away mid-game, it stays away; the client going away just hides the tab. */
+    feed("G cs2 de_mirage"); run(1000); assert(active_tile() == TILE_GAMING);
+    swipe(80, 400, 200); assert(active_tile() == TILE_WEATHER);
+    for (int i = 0; i < 5; i++) { feed("G cs2 de_mirage"); feed(C_LIVE); feed(S_REAL); run(1000); }
+    assert(active_tile() == TILE_WEATHER);
+    feed("G none"); run(1000); assert(active_tile() == TILE_WEATHER && lv_obj_is_hidden(g));
+    printf("auto-switch: a swipe away sticks\n");
+
+    /* A bomb planted while elsewhere brings it into view; its end takes the panel back. */
+    feed("G cs2 de_mirage"); run(1000); assert(active_tile() == TILE_GAMING);
+    tile(TILE_CLOCK);
+    feed("B planted 0 40000 150 1"); run(1000);
+    assert(active_tile() == TILE_GAMING && bomb_shown());
+    shot("z1_auto_switch_bomb");
+    feed("B planted 120 40000 150 1"); run(100); assert(active_tile() == TILE_GAMING); /* a re-sync moves nothing */
+    feed("B clear defused"); run(2800); assert(active_tile() == TILE_GAMING && bomb_shown());
+    run(1200); assert(!bomb_shown() && active_tile() == TILE_CLOCK);
+    feed("G none"); run(1000); assert(active_tile() == TILE_CLOCK && lv_obj_is_hidden(g)); /* gone while elsewhere */
+    printf("auto-switch: bomb in and out ok\n");
+
+    /* Dota (0.5.0-rc6): the client connecting slides there, as CS2; the match going in progress changes nothing then;
+     * its end stays, the client's end returns. */
+    tile(TILE_CONTROLS);
+    feed("G dota"); feed("D{}"); run(1000);
+    assert(active_tile() == TILE_GAMING && !lv_obj_is_hidden(g) && pages_shown() == 6);
+    feed("D{\"st\":\"pick\",\"c\":0,\"p\":0}"); run(1000); assert(active_tile() == TILE_GAMING);
+    feed("D{\"st\":\"pre\",\"c\":-60,\"p\":0}"); run(1000); assert(active_tile() == TILE_GAMING);
+    feed_dota(0, ""); run(1000); assert(active_tile() == TILE_GAMING);
+    feed_dota(1, ""); run(1000); assert(active_tile() == TILE_GAMING);
+    feed("D{\"st\":\"post\",\"c\":2400,\"p\":0}"); run(1000); assert(active_tile() == TILE_GAMING);
+    feed("D{}"); run(1000); assert(active_tile() == TILE_GAMING);
+    feed("G none"); run(1000); assert(active_tile() == TILE_CONTROLS && lv_obj_is_hidden(g));
+    /* Swiped away in the menu: it stays away until the match goes in progress, which slides there again. */
+    feed("G dota"); feed("D{}"); run(1000); assert(active_tile() == TILE_GAMING);
+    swipe(80, 400, 200); assert(active_tile() == TILE_WEATHER);
+    feed("D{\"st\":\"pick\",\"c\":0,\"p\":0}"); run(1000); assert(active_tile() == TILE_WEATHER);
+    feed_dota(0, ""); run(1000); assert(active_tile() == TILE_GAMING);
+    feed("G none"); run(1000); assert(active_tile() == TILE_WEATHER && lv_obj_is_hidden(g));
+    printf("auto-switch: Dota connect and match ok\n");
+
+    /* Off: nothing slides in; the tab still comes and goes, and slides the owner out (to weather) when it goes. */
+    tile(TILE_SETTINGS);
+    toggle(GAMESW_CARD_Y, 120);
+    assert(setting_get(SET_GAMESW) == 0);
+    feed("G cs2 de_mirage"); run(1000); assert(active_tile() == TILE_SETTINGS && !lv_obj_is_hidden(g));
+    feed("B planted 0 40000 150 1"); run(1000); assert(active_tile() == TILE_SETTINGS && bomb_shown());
+    feed("B clear over"); run(4000);
+    tile(TILE_GAMING);
+    feed("G none"); run(1000); assert(active_tile() == TILE_WEATHER && lv_obj_is_hidden(g));
+    tile(TILE_SETTINGS);
+    toggle(GAMESW_CARD_Y, 120);
+    assert(setting_get(SET_GAMESW) == 1);
+    run(1600); assert(!strcmp(sim_nvs_str("gamesw"), "1"));
+    printf("auto-switch: off ok\n");
+
+    /* 500 cycles of a client coming (the tab appears, the panel slides there) and going (back, hidden): the heap is
+     * where it was. */
+    tile(TILE_STATS);
+    feed("G cs2 de_mirage"); run(1000); feed("G none"); run(1000); /* one first: any lazy allocation happens here */
+    long small0 = live_small, big0 = live_big;
+    for (int i = 0; i < 500; i++) {
+        feed("G cs2 de_mirage"); feed(C_LIVE); run(1000);
+        assert(active_tile() == TILE_GAMING);
+        feed("C{}"); feed("G none"); run(1000);
+        assert(active_tile() == TILE_STATS && lv_obj_is_hidden(g));
+    }
+    printf("500 appear/hide cycles: heap %+ld bytes in blocks < 16 KB (internal RAM first), %+ld in larger ones\n",
+           live_small - small0, live_big - big0);
+    assert(labs(live_small - small0) <= 64 && live_big == big0);
+    printf("game auto-switch ok\n");
+}
+
+/* The top bar's connection health (0.5.0-rc4, `N`) on the stats tile: absent (no N yet, as with an older host: the link
+ * dot instead), fine, amber, red and offline, each rendered; the thresholds; malformed lines; the dot again while the
+ * link is stale. Runs after every other test (from layout_sweep()): the panel keeps an N until it reboots. */
+static lv_obj_t *tile_bar(void) /* the active tile's top bar (rc5: each tile's first child; time, then the slots) */
+{
+    return lv_obj_get_child(lv_tileview_get_tile_active(tv()), 0);
+}
+
+static lv_obj_t *bar_slots(int i) /* ui_bar.c's slots in build order: rates, pill, dot, ping, date, mic */
+{
+    return lv_obj_get_child(lv_obj_get_child(tile_bar(), 1), i);
+}
+
+/* rc5: every bar instance gets every update, but one on a tile off the screen must not invalidate anything (LVGL's
+ * lv_inv_area, wrapped: Makefile COSTWRAP). On the stats tile all invalidation lies inside its own bar; on the clock
+ * tile (no ping slot, every full bar off the screen) an N line invalidates nothing at all. */
+static bool inv_log;
+static int n_inv;
+static lv_area_t inv_areas[64];
+void __real_lv_inv_area(lv_display_t *disp, const lv_area_t *area_p);
+void __wrap_lv_inv_area(lv_display_t *disp, const lv_area_t *area_p)
+{
+    if (inv_log && n_inv < 64) inv_areas[n_inv++] = area_p ? *area_p : (lv_area_t){0, 0, 479, 479};
+    __real_lv_inv_area(disp, area_p);
+}
+
+static void bar_invalidation_test(void)
+{
+    tile(TILE_STATS); feed(S_REAL); run(300);
+    lv_area_t bar;
+    lv_obj_get_coords(tile_bar(), &bar);
+    assert(bar.x1 == 0 && bar.y1 == 0 && bar.x2 == 479 && bar.y2 == 40 - 1); /* BAR_H */
+    inv_log = true; n_inv = 0;
+    feed("N 47 3"); feed("N 151 12");
+    ui_mic_badge(true); ui_mic_badge(false);
+    inv_log = false;
+    int on_stats = n_inv;
+    for (int i = 0; i < n_inv; i++) assert(lv_area_is_in(&inv_areas[i], &bar, 0));
+    run(300);
+    tile(TILE_CLOCK);
+    inv_log = true; n_inv = 0;
+    feed("N 52 0"); run(100);
+    inv_log = false;
+    printf("bar invalidation: stats tile %d areas, all inside its bar; clock tile %d after an N line\n", on_stats, n_inv);
+    assert(on_stats > 0 && n_inv == 0);
+}
+
+static void ping_expect(const char *rtt, const char *loss, uint32_t color)
+{
+    lv_obj_t *ping = bar_slots(3), *r = lv_obj_get_child(ping, 0), *l = lv_obj_get_child(ping, 1);
+    assert(!lv_obj_has_flag(ping, LV_OBJ_FLAG_HIDDEN) && lv_obj_has_flag(bar_slots(2), LV_OBJ_FLAG_HIDDEN));
+    assert(!strcmp(lv_label_get_text(r), rtt) && (lv_color_to_u32(lv_obj_get_style_text_color(r, 0)) & 0xffffff) == color);
+    assert(lv_obj_has_flag(l, LV_OBJ_FLAG_HIDDEN) == (loss == NULL));
+    if (loss) assert(!strcmp(lv_label_get_text(l), loss) && (lv_color_to_u32(lv_obj_get_style_text_color(l, 0)) & 0xffffff) == color);
+}
+
+static void ping_test(void)
+{
+    enum { WHITE = 0xffffff, AMBER = 0xffcc66, RED = 0xff6666 }; /* ui_priv.h: C_WHITE, T_WARM, T_HOT */
+    static const struct { const char *line, *rtt, *loss; uint32_t color; } cases[] = {
+        {"N 23 0", "23 ms", NULL, WHITE},         {"N 80 0", "80 ms", NULL, WHITE},
+        {"N 81 0", "81 ms", NULL, AMBER},          {"N 150 0", "150 ms", NULL, AMBER},
+        {"N 151 0", "151 ms", NULL, RED},         {"N 23 1", "23 ms", "1% loss", WHITE},
+        {"N 23 2", "23 ms", "2% loss", AMBER},     {"N 23 9", "23 ms", "9% loss", AMBER},
+        {"N 23 10", "23 ms", "10% loss", RED},    {"N 1234 0", "999 ms", NULL, RED},
+        {"N off", "offline", NULL, RED},          {"N 0 100", "0 ms", "100% loss", RED},
+    };
+    tile(TILE_STATS); feed(S_REAL); run(300);
+    assert(lv_obj_has_flag(bar_slots(3), LV_OBJ_FLAG_HIDDEN) && !lv_obj_has_flag(bar_slots(2), LV_OBJ_FLAG_HIDDEN));
+    shot("w0_bar_ping_absent");
+    bar_invalidation_test();
+    tile(TILE_STATS); feed("N off"); feed(S_REAL); run(300);
+    assert(lv_obj_has_flag(bar_slots(3), LV_OBJ_FLAG_HIDDEN) == false);
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        feed(cases[i].line); run(100);
+        ping_expect(cases[i].rtt, cases[i].loss, cases[i].color);
+    }
+    feed("N 23 0"); run(300); ping_expect("23 ms", NULL, WHITE); shot("w1_bar_ping_fine");
+    feed("N 95 3"); run(300); ping_expect("95 ms", "3% loss", AMBER); shot("w2_bar_ping_amber");
+    feed("N 180 13"); run(300); ping_expect("180 ms", "13% loss", RED); shot("w3_bar_ping_red");
+    feed("N off"); run(300); ping_expect("offline", NULL, RED); shot("w4_bar_ping_offline");
+    sim_tx_log[0] = 0;
+    static const char *bad[] = {"N", "N 23", "N x 0", "N 23 101", "N -5 0", "N 23 -1", "N 23 0 7", "N offline", "N off 3"};
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) feed(bad[i]);
+    run(100);
+    assert(count("ERR net") == (int)(sizeof bad / sizeof bad[0]));
+    ping_expect("offline", NULL, RED); /* unchanged */
+    feed("N 23 0"); run(6000); /* no S: stale, the pill and the dimmed dot instead */
+    assert(lv_obj_has_flag(bar_slots(3), LV_OBJ_FLAG_HIDDEN) && !lv_obj_has_flag(bar_slots(2), LV_OBJ_FLAG_HIDDEN));
+    feed(S_REAL); run(300);
+    ping_expect("23 ms", NULL, WHITE);
+    printf("connection health ok\n");
+}
+
 #include "sweep.c"
+
+/* Draw cost per frame (0.5.0-rc5), `SIM_DRAWCOST=1 ./sim2`: what LVGL's software renderer executes for one full frame
+ * of each tile at rest and of each swipe between neighbours (25/50/75 %), with the same feed for every build. The
+ * renderer's entry points are wrapped (Makefile: --wrap=lv_draw_sw_*), so each draw task is counted with the pixels
+ * it covers inside its clip, and timed on the host; a layer that needs its own buffer (an ARGB8888 intermediate:
+ * opacity, transforms) is counted when that buffer is allocated. Host times are relative only: the panel is PSRAM-bound,
+ * but rounded-corner masks, arcs and layer blends cost CPU on both. Frames repeat COST_REPS times; numbers are per
+ * frame. */
+#include "src/draw/lv_draw_private.h"
+#include "src/draw/sw/lv_draw_sw.h"
+enum { K_FILL, K_FILL_R, K_BORDER_R, K_SHADOW, K_LABEL, K_LETTER, K_IMAGE, K_ARC, K_LAYER, K_MASK, K_TRI, K_N };
+static const char *const k_name[K_N] = {"fill", "fill-round", "border-round", "shadow", "label", "letter",
+                                        "image", "arc", "layer-blend", "mask", "triangle"};
+static struct { long n, px; double us; } kc[K_N];
+static long layer_allocs, layer_bytes;
+static bool cost_on;
+static double now_real_us(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3; }
+static long masked_px; /* rounded fills and borders: the corner rows LVGL blends through a mask, over their full width */
+static bool cost_list;  /* SIM_DRAWCOST=2: each rounded fill and border of a rest frame */
+static void cost_add(int k, lv_draw_task_t *t, const lv_area_t *a, double us)
+{
+    lv_area_t c;
+    kc[k].n++;
+    kc[k].px += a != NULL && lv_area_intersect(&c, a, &t->clip_area) ? lv_area_get_size(&c) : 0;
+    kc[k].us += us;
+    if ((k == K_FILL_R || k == K_BORDER_R) && a != NULL && lv_area_intersect(&c, a, &t->clip_area)) {
+        int32_t r = k == K_FILL_R ? ((lv_draw_fill_dsc_t *)t->draw_dsc)->radius : ((lv_draw_border_dsc_t *)t->draw_dsc)->radius;
+        int32_t h = lv_area_get_height(a), w = lv_area_get_width(a);
+        r = LV_MIN(r, LV_MIN(w, h) / 2);
+        long rows = 0;
+        for (int32_t y = c.y1; y <= c.y2; y++) rows += y < a->y1 + r || y > a->y2 - r;
+        masked_px += rows * lv_area_get_width(&c);
+        if (cost_list) {
+            lv_obj_t *o = ((lv_draw_dsc_base_t *)t->draw_dsc)->obj;
+            printf("    %s r=%d %dx%d at %d,%d masked %ld px (obj %p parent %dx%d)\n", k == K_FILL_R ? "fill  " : "border",
+                   (int)r, (int)w, (int)h, (int)a->x1, (int)a->y1, rows * lv_area_get_width(&c), (void *)o,
+                   o && lv_obj_get_parent(o) ? (int)lv_obj_get_width(lv_obj_get_parent(o)) : 0,
+                   o && lv_obj_get_parent(o) ? (int)lv_obj_get_height(lv_obj_get_parent(o)) : 0);
+        }
+    }
+}
+#define COST_WRAP(fn, T, K)                                                                                      \
+    void __real_##fn(lv_draw_task_t *t, T d, const lv_area_t *a);                                                \
+    void __wrap_##fn(lv_draw_task_t *t, T d, const lv_area_t *a)                                                 \
+    {                                                                                                            \
+        if (!cost_on) { __real_##fn(t, d, a); return; }                                                          \
+        double t0 = now_real_us();                                                                               \
+        __real_##fn(t, d, a);                                                                                    \
+        cost_add(K, t, a, now_real_us() - t0);                                                                   \
+    }
+COST_WRAP(lv_draw_sw_fill, lv_draw_fill_dsc_t *, d->radius > 0 ? K_FILL_R : K_FILL)
+COST_WRAP(lv_draw_sw_border, const lv_draw_border_dsc_t *, K_BORDER_R) /* every border here is a rounded card's */
+COST_WRAP(lv_draw_sw_box_shadow, const lv_draw_box_shadow_dsc_t *, K_SHADOW)
+COST_WRAP(lv_draw_sw_label, const lv_draw_label_dsc_t *, K_LABEL)
+COST_WRAP(lv_draw_sw_letter, const lv_draw_letter_dsc_t *, K_LETTER)
+COST_WRAP(lv_draw_sw_image, const lv_draw_image_dsc_t *, K_IMAGE)
+COST_WRAP(lv_draw_sw_arc, const lv_draw_arc_dsc_t *, K_ARC)
+COST_WRAP(lv_draw_sw_layer, const lv_draw_image_dsc_t *, K_LAYER)
+void __real_lv_draw_sw_mask_rect(lv_draw_task_t *t, const lv_draw_mask_rect_dsc_t *d);
+void __wrap_lv_draw_sw_mask_rect(lv_draw_task_t *t, const lv_draw_mask_rect_dsc_t *d)
+{
+    double t0 = cost_on ? now_real_us() : 0;
+    __real_lv_draw_sw_mask_rect(t, d);
+    if (cost_on) cost_add(K_MASK, t, &t->area, now_real_us() - t0);
+}
+void __real_lv_draw_sw_triangle(lv_draw_task_t *t, const lv_draw_triangle_dsc_t *d);
+void __wrap_lv_draw_sw_triangle(lv_draw_task_t *t, const lv_draw_triangle_dsc_t *d)
+{
+    double t0 = cost_on ? now_real_us() : 0;
+    __real_lv_draw_sw_triangle(t, d);
+    if (cost_on) cost_add(K_TRI, t, &t->area, now_real_us() - t0);
+}
+void *__real_lv_draw_layer_alloc_buf(lv_layer_t *layer);
+void *__wrap_lv_draw_layer_alloc_buf(lv_layer_t *layer)
+{
+    bool fresh = layer->draw_buf == NULL;
+    void *b = __real_lv_draw_layer_alloc_buf(layer);
+    if (cost_on && fresh && layer->draw_buf != NULL) {
+        layer_allocs++;
+        layer_bytes += (long)layer->draw_buf->data_size;
+    }
+    return b;
+}
+
+#define COST_REPS 40
+static void cost_frame(const char *what)
+{
+    memset(kc, 0, sizeof kc);
+    layer_allocs = layer_bytes = masked_px = 0;
+    if (cost_list && !strncmp(what, "rest", 4)) {
+        printf("  %s:\n", what);
+        cost_on = true;
+        lv_obj_invalidate(lv_screen_active());
+        lv_refr_now(NULL);
+        memset(kc, 0, sizeof kc);
+        masked_px = 0;
+    }
+    bool list = cost_list;
+    cost_list = false;
+    cost_on = true;
+    double t0 = now_real_us();
+    for (int i = 0; i < COST_REPS; i++) {
+        lv_obj_invalidate(lv_screen_active()); /* a swipe redraws the whole screen every frame */
+        lv_refr_now(NULL);
+    }
+    double total = (now_real_us() - t0) / COST_REPS;
+    cost_on = false;
+    cost_list = list;
+    long tasks = 0;
+    for (int k = 0; k < K_N; k++) tasks += kc[k].n;
+    printf("cost %-30s tasks %3ld  rounded %2ld  masked-rows %6ld px  arcs %ld/%5ld px  layers %ld/%ld KB  host %6.1f us |",
+           what, tasks / COST_REPS, (kc[K_FILL_R].n + kc[K_BORDER_R].n) / COST_REPS, masked_px / COST_REPS,
+           kc[K_ARC].n / COST_REPS, kc[K_ARC].px / COST_REPS, layer_allocs / COST_REPS, layer_bytes / COST_REPS / 1024, total);
+    for (int k = 0; k < K_N; k++)
+        if (kc[k].n) printf(" %s %ld/%ldpx/%.1fus", k_name[k], kc[k].n / COST_REPS, kc[k].px / COST_REPS, kc[k].us / COST_REPS);
+    printf("\n");
+}
+
+static void draw_cost(void)
+{
+    static const char *names[] = {"settings", "controls", "clock", "stats", "weather", "gaming"};
+    char what[64];
+    cost_list = !strcmp(getenv("SIM_DRAWCOST"), "2");
+    for (int t = 0; t < TILE_COUNT; t++) {
+        tile(t);
+        snprintf(what, sizeof what, "rest %s", names[t]);
+        cost_frame(what);
+    }
+    for (int t = 0; t + 1 < TILE_COUNT; t++)
+        for (int q = 1; q <= 3; q++) {
+            tile(t);
+            lv_obj_scroll_to_x(tv(), t * 480 + 480 * q / 4, LV_ANIM_OFF);
+            snprintf(what, sizeof what, "swipe %s>%s %d%%", names[t], names[t + 1], q * 25);
+            cost_frame(what);
+        }
+    tile(TILE_STATS);
+    lv_obj_scroll_to_x(tv(), TILE_STATS * 480, LV_ANIM_OFF);
+}
 
 int main(void)
 {
@@ -1106,14 +2012,33 @@ int main(void)
         shot("n_settings_boot_stored");
         return 0;
     }
+    if (getenv("SIM_DRAWCOST")) { /* the same feed for every build: see draw_cost() */
+        feed("T1794573070");
+        feed(S_REAL); feed(W_REAL);
+        feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0,\"micname\":\"HyperX SoloCast\"}");
+        media_t cm = {.present = true, .playing = true, .pos = 482, .len = 640};
+        strcpy(cm.title, "How SCP: Containment Breach Made So Much Out of So Little");
+        strcpy(cm.artist, "Clixlux"); strcpy(cm.player, "firefox"); strcpy(cm.art, "871db7b8");
+        ui_show_media(&cm);
+        FILE *cf = fopen(ART, "rb"); static uint8_t cimg[96 * 96 * 2];
+        if (cf) { fread(cimg, 1, sizeof cimg, cf); fclose(cf); ui_show_art("871db7b8", 96, 96, cimg); }
+        feed("N 23 0");
+        char dx[600];
+        snprintf(dx, sizeof dx, "%s%s", D_MID, D_STATS);
+        feed("G dota"); feed_dota(1421, dx);
+        run(1500);
+        feed(S_REAL); run(500);
+        draw_cost();
+        return 0;
+    }
     threads_parse_test();
     printf("baud %d, first tx (READY) at %d\n", sim_baud, sim_first_tx_baud);
     assert(sim_baud == 460800 && sim_first_tx_baud == 460800);
-    assert(!strncmp(sim_tx_log, "READY dash 0.4.0-sim heap int=", 30));
+    assert(!strncmp(sim_tx_log, "READY dash 0.5.0-sim heap int=", 30));
     run(200);
     assert(active_tile() == TILE_CLOCK); /* boots on the clock */
     shot("a0_clock_unsynced");
-    assert(!strcmp(info_text(INFO_LINK), "no data since boot") && !strcmp(info_text(INFO_FW), "0.4.0-sim") &&
+    assert(!strcmp(info_text(INFO_LINK), "no data since boot") && !strcmp(info_text(INFO_FW), "0.5.0-sim") &&
            !strcmp(info_text(INFO_RST), "POWERON"));
     tile(TILE_SETTINGS); shot("p0_settings_boot"); tile(TILE_CLOCK);
     feed("T1794573070");
@@ -1187,17 +2112,18 @@ int main(void)
     feed("S{\"gpu\":{\"pw\":\"x\",\"pcap\":0},\"net\":[1,2]}");
     run(200);
 
-    /* Swipes: settings <- controls <- clock -> stats -> weather, no wrap. */
+    /* Swipes: settings <- controls <- clock -> stats -> weather, no wrap (the gaming tab comes with a game). */
     feed(S_REAL); feed(W_REAL); tile(TILE_CLOCK);
     swipe(80, 400, 200); printf("after right swipe from clock: tile %d\n", active_tile()); assert(active_tile() == TILE_CONTROLS);
     swipe(80, 400, 200); assert(active_tile() == TILE_SETTINGS);
     swipe(80, 400, 200); assert(active_tile() == TILE_SETTINGS); /* no wrap */
-    assert(setting_get(SET_HOME) == 0 && setting_get(SET_BOMB) == 1); /* ... and that swipe, over a toggle card, was no tap */
+    assert(setting_get(SET_HOME) == 0 && setting_get(SET_SLEEP) == 1); /* ... and that swipe, over a toggle card, was no tap */
     swipe(400, 80, 200); assert(active_tile() == TILE_CONTROLS);
     swipe(400, 80, 200); assert(active_tile() == TILE_CLOCK);
     swipe(400, 80, 200); assert(active_tile() == TILE_STATS);
     swipe(400, 80, 200); assert(active_tile() == TILE_WEATHER);
-    swipe(400, 80, 200); assert(active_tile() == TILE_WEATHER); /* no wrap */
+    swipe(400, 80, 200); assert(active_tile() == TILE_WEATHER); /* no game: no gaming tab to swipe to */
+    swipe(80, 400, 200); assert(active_tile() == TILE_STATS);
     printf("swipes ok\n");
     art_cache_test(img);
     ui_show_media(&m); run(300);
@@ -1206,6 +2132,11 @@ int main(void)
     dark_test();
     ready_again_test();
     bomb_test();
+    gaming_test();
+    auto_switch_test();
+#if !NAV_SLIDE
+    nav_test();
+#endif
 
     /* Rough host-side cost per full redraw of each tile (relative only; the device is PSRAM-bound). */
     for (int t = 0; t < TILE_COUNT; t++) {
@@ -1214,6 +2145,7 @@ int main(void)
         for (int i = 0; i < 400; i++) { lv_obj_invalidate(lv_screen_active()); lv_refr_now(NULL); }
         printf("tile %d: %.3f ms per full redraw (host)\n", t, (now_real_ms() - t0) / 400);
     }
+#if NAV_SLIDE
     /* Mid-swipe frame stats -> weather. */
     tile(TILE_STATS); feed(S_REAL);
     frames = 0; frame_ms_sum = frame_ms_max = 0;
@@ -1229,6 +2161,7 @@ int main(void)
     shot("k2_midswipe_controls_clock");
     tdown = false; run(700);
     printf("swipe controls->clock: %d frames, avg %.2f ms, max %.2f ms (host)\n", frames, frames ? frame_ms_sum / frames : 0, frame_ms_max);
+#endif
 
     tile(TILE_STATS); feed(S_REAL); run(6000); shot("e_stats_stale");
 
@@ -1244,6 +2177,7 @@ int main(void)
         printf("layout sweep: %d failures\n", bad);
         return 1;
     }
+    frame_stats_test();
     printf("done\n");
     return 0;
 }

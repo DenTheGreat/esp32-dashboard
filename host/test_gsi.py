@@ -54,6 +54,7 @@ socket.socket.connect = lambda self, addr: (_no_live_port(addr), _real_connect(s
 socket.socket.connect_ex = lambda self, addr: (_no_live_port(addr), _real_connect_ex(self, addr))[1]
 TMP = tempfile.mkdtemp(prefix="gsi-test-")
 dash.BOMB_CAL_FILE = os.path.join(TMP, "none.json")  # never the real calibration
+dash.LAST_MATCH_FILE = os.path.join(TMP, "last_match.json")  # never the real last match
 events = []
 dash.event = lambda msg: events.append(msg)
 dash.log = lambda key, msg: events.append(msg)
@@ -246,9 +247,10 @@ check("uri port = GSI_PORT", kv.get("uri") == "http://127.0.0.1:%d/" % LIVE_GSI_
 check("token = GSI_TOKEN", kv.get("token") == dash.GSI_TOKEN)
 check("heartbeat = GSI_HEARTBEAT", float(kv.get("heartbeat", 0)) == dash.GSI_HEARTBEAT)
 check("buffer 0, throttle 0.05", kv.get("buffer") == "0.0" and kv.get("throttle") == "0.05")
-check("only provider, map, round, phase_countdowns",
-      [k for k in ("provider", "map", "round", "phase_countdowns", "player_id", "bomb", "allplayers_id")
-       if kv.get(k) == "1"] == ["provider", "map", "round", "phase_countdowns"])
+check("only provider, map, round, phase_countdowns, and the own player's id/state/match stats (0.5.0)",
+      [k for k in ("provider", "map", "round", "phase_countdowns", "player_id", "player_match_stats", "player_state",
+                   "bomb", "allplayers_id") if kv.get(k) == "1"] ==
+      ["provider", "map", "round", "phase_countdowns", "player_id", "player_match_stats", "player_state"])
 
 print("4. journal lines")
 events.clear()

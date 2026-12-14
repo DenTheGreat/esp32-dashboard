@@ -17,9 +17,10 @@ Every message is one line of ASCII ending in `\n`. Each side ignores lines it do
 | Line | When |
 |---|---|
 | `READY dash <fw-version> heap int=<free>/<largest> min=<lowest> psram=<free> lvgl_stack_free=<bytes> rst=<reason>` | After the UI is up and the serial reader is listening. Since 0.3.2 it is also sent again every 3 s while no line has come from the host for 3 s, so a host that opened the port without a reset still learns what is there. The heap fields (0.3.2+, bytes: internal RAM free and largest block, lowest free since boot, PSRAM free, LVGL task stack never used) are diagnostics. `rst=` (0.4.0+) is the last reset, `esp_reset_reason()` by name: `POWERON`, `EXT`, `SW`, `PANIC`, `INT_WDT`, `TASK_WDT`, `WDT`, `DEEPSLEEP`, `BROWNOUT`, `SDIO`, `USB`, `JTAG`, `EFUSE`, `PWR_GLITCH`, `CPU_LOCKUP`, else `UNKNOWN`. Hosts match only `READY dash`; any other `READY <name>` is not a dash panel. The host answers every `READY dash` with `PWR on` (0.4.0+), `T` and a full resend. |
-| `HEAP int=<free>/<largest> min=<lowest> psram=<free> lvgl_stack_free=<bytes> up=<n>min rst=<reason>` | Since 0.3.4, every 5 min whatever the host does: the panel's memory over uptime. The fields are as in `READY`, plus uptime in minutes (`rst=` since 0.4.0). The host writes each one to the journal as `panel HEAP ...`. |
+| `HEAP int=<free>/<largest> min=<lowest> psram=<free> lvgl_stack_free=<bytes> up=<n>min rst=<reason> fr=<p50>/<p95>/<max>ms iv=<p50>/<p95>/<max>ms n=<frames>` | Since 0.3.4, every 5 min whatever the host does: the panel's memory over uptime. The fields are as in `READY`, plus uptime in minutes (`rst=` since 0.4.0). Since 0.5.0-rc5 it ends with the swipe frame times of those 5 minutes, counted only while the tiles scroll (a swipe, its settle animation, an automatic slide): `fr` is the render time of a frame (refresh start until the frame is handed to the display, the wait for the scanout not included), `iv` the interval between two frames shown back to back (a multiple of the 16.6 ms scanout: 33 = 30 fps, 49 = 20 fps), `n` the frames counted. Median, 95th percentile and maximum, whole milliseconds rounded down; `fr=0/0/0ms iv=0/0/0ms n=0` without a swipe. The meaning depends on the firmware's navigation build option (0.5.0-rc10, `CONFIG_DASH_NAV_*`): with the menu navigation (the default; 0.5.0-rc8 on) a page switch (swipe, picker, auto-switch, Back to clock) is an instant cut, one frame each, so `n` counts switches, `fr` is the render of the new page and `iv` stays 0; with the slide navigation (`CONFIG_DASH_NAV_SLIDE`) the pages scroll and every frame of a swipe or slide counts, as described above. The host writes each line to the journal unchanged as `panel HEAP ...`. |
 | `OK time <secs>` | Reply to `T`. |
 | `CMD prev` / `CMD toggle` / `CMD next` / `CMD out` / `CMD out <i>` / `CMD mic` | The user tapped a media button on the clock tile. The host runs MPRIS `Previous` / `PlayPause` / `Next` on the current player, then sends a fresh `M` straight away. `CMD out` switches the PC's default audio output to the next one in the host's list. `CMD mic` toggles mute on the mic's hardware source. After either, the host sends a fresh `X`. |
+| `CMD rosh` | Since 0.5.0: the gaming tab's Roshan tap ("Killed", or "Clear" while a tapped window runs). The host starts Roshan's respawn window and the Aegis at the current game clock, or clears a window it started from a tap, and sends a fresh `D`. See "The Dota 2 view". |
 | `ERR <what>` | A line it couldn't parse, e.g. `ERR json`. Debug aid only: the host journals it as `panel ERR ...`, each `<what>` at most every 10 s. |
 
 `S` lines get no reply, to keep the link quiet at one line per second.
@@ -34,8 +35,13 @@ Every message is one line of ASCII ending in `\n`. Each side ignores lines it do
 | `W<json>` | Weather for the weather tile. Sent after `READY` and whenever a new forecast is fetched (every 15 min). At most 1023 bytes. |
 | `M<json>` | Now-playing state for the clock tile's media bar. Sent immediately on any change (track, status, player), after a `CMD`, after `READY`, and every 5 s while playing so the position stays in sync. `M{}` means no player, and the panel hides the media bar. At most 1023 bytes. |
 
-| `B planted <ms> <total_ms> <margin_ms> <measured>` | Since 0.3.4: a bomb is ticking in the owner's CS2 game. `<ms>` is how long ago it was planted by the host's best estimate. It is sent right after the plant, again right after a panel's `READY` (a panel joining mid-countdown), and again whenever the game's own countdown or the beep sync moves the estimate (the beep sync: by 5 ms or more). `<total_ms>` is the C4 timer (40000). `<margin_ms>` is how early the defuse hints must switch to stay safe. `<measured>` is 1 once that margin comes from measurements, 0 while it is the default. The panel shows the full-screen bomb overlay, or re-syncs a running one, and counts down on its own clock. With the panel's "Bomb timer" setting off (0.4.0+) it tracks the countdown and shows nothing. |
-| `B clear <result>` | The bomb is over: `defused`, `exploded`, `over` (the round ended or restarted without either), or `gone` (the game quit, or went back to the menu). The panel freezes the overlay, shows the result for 3 s, then hides it, back on whatever tile was active (with "Bomb timer" off, nothing is shown). Ignored when no countdown is running. A malformed `B` line gets `ERR bomb`. |
+| `B planted <ms> <total_ms> <margin_ms> <measured>` | Since 0.3.4: a bomb is ticking in the owner's CS2 game. `<ms>` is how long ago it was planted by the host's best estimate. It is sent right after the plant, again right after a panel's `READY` (a panel joining mid-countdown), and again whenever the game's own countdown or the beep sync moves the estimate (the beep sync: by 5 ms or more). `<total_ms>` is the C4 timer (40000). `<margin_ms>` is how early the defuse hints must switch to stay safe. `<measured>` is 1 once that margin comes from measurements, 0 while it is the default. The panel shows the countdown, or re-syncs a running one, and counts down on its own clock. Since 0.5.0 it shows on the gaming tab only, in place of the CS2 view; with the panel's "Game auto-switch" on (the default) a fresh plant slides the panel to that tab, and back once the result has shown (0.3.4-0.4.0: a full-screen overlay over every tile, with a "Bomb timer" setting to turn it off). |
+| `B clear <result>` | The bomb is over: `defused`, `exploded`, `over` (the round ended or restarted without either), or `gone` (the game quit, or went back to the menu). The panel freezes the countdown, shows the result for 3 s, then the gaming tab is back to its game view. Ignored when no countdown is running. A malformed `B` line gets `ERR bomb`. |
+| `G none` / `G cs2 [<map>]` / `G dota` | Since 0.5.0: the game client running. `G cs2` while CS2 posts game state (the map, e.g. `de_mirage`, when in one; nothing in its menu), `G dota` while Dota 2 does, `G none` while neither has posted for 30 s. With both running, the one that connected last. The panel's gaming tab exists only while it is not `none`. Sent after `READY` and on every change. An unknown game gets `ERR game`. |
+| `D<json>` | Since 0.5.0: Dota 2 for the gaming tab, at most 1023 bytes, only while `G dota`. See "The Dota 2 view". |
+| `C<json>` | Since 0.5.0: the CS2 match being played, only while `G cs2`; `C{}` in the menu and after `gameover`. See "The CS2 view". |
+| `L<json>` | Since 0.5.0: the last finished match of each game, shown on the gaming tab after a match and in the game's menu. Sent after `READY` and whenever it changes. See "The last matches". |
+| `N <rtt_ms> <loss_pct>` / `N off` | Since 0.5.0-rc4: the PC's connection health, for the top bar. The host probes `1.1.1.1` only: an unprivileged ICMP echo (`socket(AF_INET, SOCK_DGRAM, IPPROTO_ICMP)`, allowed when `net.ipv4.ping_group_range` covers one of its groups) every second, or else a TCP connect to `1.1.1.1:443` every 2 s; each probe times out after 1 s. `<rtt_ms>` is the median RTT of the answered probes among the last 30 (integer ms, at most 999), `<loss_pct>` the share of those 30 that went unanswered (integer %, 0-100). `N off` once the last 5 probes in a row were all lost. Sent after `READY`, then only on a meaningful change: the median moves by 2 ms or more from the one last sent, the loss % changes, or online/offline flips. Nothing before the first answer (or before 5 probes, all lost). The panel clamps `<rtt_ms>` to 999; anything else malformed gets `ERR net`. A panel without `N` support ignores it; a host without it sends none and the slot stays hidden. The host journals `net: 1.1.1.1 offline, ...` (at most once a minute) and `net: 1.1.1.1 online, ...` (right after a journalled offline), nothing else. |
 | `PWR off` | Since 0.4.0: the PC is shutting down or the user is logging out. With the panel's "Sleep with PC" on (the default), the panel goes dark; see "Sleep with PC" below. Sent by the host on SIGTERM, only when systemd's system or user manager is `stopping` (or that check fails), never for a `systemctl --user restart/stop`. The host writes `\nPWR off\n`: the leading newline ends a line the signal may have cut short. |
 | `PWR on` | Since 0.4.0: the PC is on. Sent after every `READY`, ahead of `T`. Any host line other than `PWR off` wakes a dark panel; this one only makes it explicit. Older panels ignore both `PWR` lines. |
 
@@ -67,13 +73,97 @@ USB 5 V stays on after the PC shuts down, so the panel would stay lit all night.
   - `defused` / `exploded` come from `round.bomb`.
   - `over` covers: `round.phase` becoming `over` (all CTs dead after the plant) or `freezetime`, `round.bomb` missing, or `map.phase` / `map.round` changing (restart, warmup, map change).
   - `gone` covers: `map` missing (menu), or no post for 30 s (three missed 10 s heartbeats).
-  - The panel also hides the overlay by itself 10 s after zero if no `B clear` comes.
+  - The panel also hides the countdown by itself 10 s after zero if no `B clear` comes.
 - **Delay after the game sends:**
   - localhost HTTP plus the host: ≤ 5 ms (measured, client included);
   - the B line over USB serial: ~1-3 ms;
   - until the panel's link task reads it: ≤ 20 ms;
   - one panel redraw: ~15-40 ms.
   The host stamps the elapsed time when it sends, so only the last ~25 ms are uncorrected; they are in the 0.05 s panel allowance.
+
+## The Dota 2 view (`G` and `D` lines, 0.5.0+)
+
+- **Source.** Dota 2's game state integration: the game POSTs JSON to the same listener as CS2 (`http://127.0.0.1:3911/`) per `host/gamestate_integration_esp32dash_dota.cfg`, installed as `<Dota 2>/game/dota/cfg/gamestate_integration/gamestate_integration_esp32dash_dota.cfg`. Dota needs the Steam launch option `-gamestateintegration` as well. The host tells the two games apart by `provider.appid` (570 = Dota 2; 730 or none = CS2, as before), and drops Dota posts without the Dota cfg's token. `host/dota.py` turns them into `D` lines.
+- **What a player gets.** Valve documents no schema for Dota. The fields below come from two maintained libraries: antonpup/Dota2GSI (C#) and dota-gsi (Rust, whose tests hold payloads captured from the game).
+  - **Seen in captured payloads:** `map` (`clock_time`, `game_time`, `daytime`, `nightstalker_night`, `game_state`, `paused`, `matchid`), `player` (`kills`, `deaths`, `assists`, `last_hits`, `denies`, `gold`, `gpm`, `xpm`), `hero` (`name`, `level`, `alive`, `respawn_seconds`, `buyback_cost`, `buyback_cooldown`, `health`, `max_health`, `mana`, `max_mana`), `abilities` (`ability0`... with `name`, `level`, `cooldown`), `items` (`slot0`-`slot8`, `stash0`-`5`, `teleport0`, `neutral0`, with `name`, `cooldown`, `charges`; `"empty"` for none).
+  - **Seen live for a player (the owner's matches, 14.11.2026):** the `events` list carries `roshan_killed` and `aegis_picked_up`, which start the Roshan window and the Aegis; `map.roshan_state` is absent.
+  - **In Dota2GSI's schema only, not yet seen for a player:** `player.net_worth`, `hero_damage`, `hero_healing`, `tower_damage`. The once-per-match keys line in the journal settles them.
+  - **A spectator** gets every player's blocks keyed by team, and no local hero: the panel then shows the map timers only.
+- **Roshan.** The best source wins: `map.roshan_state`; a `roshan_killed` event; the panel's tap (`CMD rosh`). An event or a tap opens the respawn window [kill + 8:00, kill + 11:00] and the Aegis (pickup + 5:00), from `host/dota_timers.toml`. A second tap while a tapped window runs clears it.
+- **Map timers.** `host/dota_timers.toml` holds every timing (runes, lotus, stacks, neutral tiers, Tormentor, day/night, Roshan, Aegis) with the patch they are for; edit it after a gameplay patch and restart the daemon. The host sends each timer's next occurrence at or after the current clock (at a spawn's own second, that spawn).
+- **When.** A `D` line goes out on any change, at most every 0.5 s, and when the panel's running clock would be more than 1.5 s off (a pause, a reconnect). An end time that moves by 1 s only (GSI's whole-second rounding) is not a change. After `READY`, and when Dota becomes the game, one goes out at once. `D{}`: Dota is open but not in a match.
+- **Posts without `map` mid-match** (seen live, 14.11.2026) change nothing: the host keeps the last in-match state, and counts the match as left (back in the menu) only after 15 s with no post that has a `map`, the latest without one. It journals each new key set of such posts (`dota post without map: keys …`), each new event type's fields (`dota event <type>: fields …`), and once per match the player and hero blocks' keys (`dota match <id> keys: …`).
+- **Size.** At most 1023 bytes (a mid-game line is about 200, the widest possible 339). Were one longer, the host would drop `nw`, then `g`, then timers from the end.
+
+```json
+{"st":"game","c":1421,"p":0,"dn":[1,1500],
+ "t":[["Power",1440],["Bounty",1440],["Wisdom",1680],["Lotus",1440],["Stack",1433],["Neutral T3",1500],["Tormentor",null]],
+ "ro":[3,1880,2060],"ae":1704,
+ "k":[7,2,11],"g":[512,604],"nw":12400}
+```
+
+Every time is a game-clock second (`map.clock_time`, negative before the horn). The panel runs the clock on from `c` (not while `p` is 1) and shows each countdown as that time minus its clock, so the line needs no resend while only time passes. Any field may be missing; the panel then hides that part or shows `--`.
+
+| Field | Meaning |
+|---|---|
+| `st` | `pick` (hero selection and before), `pre` (pre-game), `game`, `post`. |
+| `c` / `p` | The game clock (s) when the line was sent; 1 = paused. |
+| `dn` | `[1 day / 0 night, the clock it switches at]`. Night includes Night Stalker's. |
+| `t` | Every timer of `dota_timers.toml` (up to 8), always in its order: `[label, clock of its next occurrence]`, or `[label, null]` once none is coming (Tormentor after 20:00, neutral items after the last tier). The panel gives each its own fixed slot, quiet ("–") when null; slots never move. Labels at most 15 bytes. Only in `pre` and `game`. |
+| `ro` | Roshan: `[1]` alive (the game says), `[5]` up (never seen dead, or the window is over), or `[kind, earliest, latest]` with kind 2 = the game's `roshan_state`, 3 = a `roshan_killed` event, 4 = the panel's tap. The panel shows the tap target for 5 ("Killed") and 4 ("Clear"). |
+| `ae` | The clock the Aegis expires at. |
+| `k` / `g` / `nw` | `[kills, deaths, assists]`, `[GPM, XPM]`, net worth. |
+
+The line carries only what the live view shows (0.5.0-rc3): no hero, HP, mana, abilities, items or buyback (owner: "I see them in game"), and no last hits, damage or healing (those go to the last match's summary).
+
+**Hero names** (the last match): `npc_dota_hero_nevermore` → `Shadow Fiend`, `npc_dota_hero_crystal_maiden` → `Crystal Maiden`: a generic rule (drop the prefix, `_` → space, capitalise, `of`/`the`/`and` kept lower case) plus a small override table in `host/dota.py` for heroes whose internal name differs.
+
+## The CS2 view (`C` lines, 0.5.0+)
+
+```json
+{"map":"de_mirage","mo":"Competitive","ph":"live","sc":[7,5],"side":"CT","lb":[1400,2400],
+ "k":[12,8,3],"mvp":2,"pts":31,"hs":50,"ser":[1,0,2],"t":1534}
+```
+
+Sent while `G cs2`, on any change and at most every 0.5 s (as `D`); `t` is the match clock, which the panel runs on by itself, so it alone causes no line. `C{}` in the menu and after `gameover` (the last match then shows). Needs `player_id`, `player_state` and `player_match_stats` in the CS2 cfg (0.5.0).
+
+| Field | Meaning |
+|---|---|
+| `map` / `mo` / `ph` | The map, the mode (readable), `map.phase` (`warmup`, `live`, `intermission`). |
+| `sc` | `[CT rounds, T rounds]`. |
+| `side` | Our side, `CT` or `T`, from the local player's `team`. |
+| `lb` | `[CT, T]`: what each side gets if it loses the next round. From the installed CS2's `gamemode_*.cfg`: competitive 1400 + 500 per `consecutive_round_losses`, wingman 2000 + 300, casual 2400 flat; the counter capped at 4 (`mp_consecutive_loss_max`'s default: competitive tops out at 3400). Absent in modes without one. Assumed: `team_*.consecutive_round_losses` is the game's own loss counter, which a win lowers by one. |
+| `k` / `mvp` / `pts` | Our `match_stats`: `[kills, deaths, assists]`, MVPs, score. |
+| `hs` | Our headshot %: `player_state.round_killhs` over `round_kills`, summed over the rounds seen (a round's counts only grow; a lower one starts the next). |
+| `ser` | `[CT maps won, T maps won, maps to win]`, in a series (`num_matches_to_win_series`). |
+| `t` | Seconds since the first `live` post. |
+
+The `player` block is whoever is being watched: a teammate while you are dead. The host takes `team`, `match_stats` and `state` only from a block whose `steamid` is `provider.steamid`, so a teammate's numbers never mix in.
+
+## The last matches (`L` lines, 0.5.0+)
+
+```json
+{"m":[{"g":"dota","n":"Anti-Mage","r":"win","k":[7,2,11],"x":[512,604],"lh":[143,12],"nw":12400,"d":2412,"at":"14.11.2026 21:43"},
+      {"g":"cs2","n":"de_mirage","mo":"Competitive","sc":[13,9],"r":"win","k":[21,15,4],"mvp":3,"d":2710,"at":"14.11.2026 20:12"}]}
+```
+
+At most one entry per running game client, newest first, and only a match that ended in that client's current session (a client started after the daemon: since it connected; one already posting when the daemon started: any, so a daemon restart keeps it). `{"m":[]}`: none. The host keeps the last match of each game in `~/.local/state/esp32dash/last_match.json`. Any field may be missing. The panel shows the entry of the game running (`G`) after its match ends (Dota post-game or `D{}`, CS2 `C{}`), or "CS2: in menu" / "Dota 2: in menu" before there is one.
+
+| Field | Meaning |
+|---|---|
+| `g` | `dota` or `cs2`. |
+| `n` | Dota: the hero's readable name (at most 23 bytes). CS2: the map (at most 31). |
+| `mo` | CS2: the mode, readable (`Competitive`, `Wingman` for `scrimcomp2v2`, `Arms Race`, `Casual`, `Deathmatch`, ...). |
+| `r` | `win`, `loss`, `draw` (CS2), or `left` (the game went to its menu, to another match or map, or quit before the end). Absent when the result is unknown (Dota: no team or winner reported; CS2: no player block of the local player). |
+| `k` | `[kills, deaths, assists]`. |
+| `x` / `lh` / `nw` / `hd` / `hh` | Dota: `[GPM, XPM]`, `[last hits, denies]`, net worth, hero damage, healing (the last two when the game sends them, `player.hero_damage` / `hero_healing`). Damage received or reduced is in no known schema. |
+| `sc` / `mvp` / `hs` / `pts` | CS2: `[our side's rounds, theirs]` (CT first when our side is unknown), MVPs, headshot %, score. |
+| `d` | Duration in seconds: Dota's game clock at the end; CS2 from the first `live` post to the end. |
+| `at` | When it ended, local `DD.MM.YYYY HH:MM` (a game that quit: its last post). |
+
+**When a match counts as finished.**
+- **Dota:** a match that reached `DOTA_GAMERULES_STATE_GAME_IN_PROGRESS`, at post-game (or `map.win_team` set). The result is `win_team` against `player.team_name`. It is `left` when Dota goes back to its menu (15 s of posts without `map`), starts another match, or stops posting for 30 s first.
+- **CS2:** a match that reached `map.phase` `live`, at `gameover`. The result comes from `team_ct`/`team_t.score` and the local player's `team`. It is `left` when CS2 goes to its menu, to another map, or stops posting for 30 s first. A new warmup after `gameover` starts the next match. Since the `player` block is whoever is being watched (a teammate while you are dead), the host keeps its `team` and `match_stats` (kills, deaths, assists, mvps) only when `player.steamid` equals `provider.steamid`. These need `player_id` and `player_match_stats` in the CS2 cfg (0.5.0); field names are from antonpup/CounterStrike2GSI (Valve's page could not be fetched).
 
 ## The `M` JSON
 
@@ -157,17 +247,25 @@ Any value the PC can't read is `null`, and the panel shows `--`. The panel must 
 **Top bar (0.4.0):** one status strip above every tile except the clock: the time, then (right-aligned, each
 slot showing only when it applies) the network rates or the "no PC data" pill, the link dot, the date and the
 mic-muted badge. It fades with the swipe toward the clock; the mic badge stays on the clock tile too.
+**Connection health (0.5.0-rc4, `N`):** in the link dot's place once an `N` line came and while the link is not
+stale: the median RTT ("23 ms", Montserrat 16) with "3% loss" under it (Montserrat 12) while the loss is above 0, or
+"offline". White; temperature amber (#ffcc66) over 80 ms or from 2 % loss; temperature red (#ff6666) over 150 ms, from
+10 % or offline. The dot gives way because the bar has no room for both at their widest strings (both rates, a
+Wednesday's date, the mic badge, "400 ms" over "100% loss": 7 px left between the time and the slots), and the loss
+goes under the RTT because "999 ms · 97% loss" on one line fits in no font the bar uses.
 
-The panel swipes left and right across 5 tiles and boots on the clock (see "Tile order (since 0.4.0)" below for the order):
-- **Settings (0.4.0+):** brightness, the "Bomb timer", "Back to clock" and "Sleep with PC" switches, and a read-only info card (firmware, uptime, internal RAM free, PC link, last reset). Stored in the panel's NVS; the host has no part in it.
+The panel swipes left and right across 6 tiles and boots on the clock (see "Tile order (since 0.5.0)" below for the order):
+- **Settings (0.4.0+):** brightness, the "Game auto-switch" (0.5.0, in 0.4.0's "Bomb timer" place), "Back to clock" and "Sleep with PC" switches, and a read-only info card (firmware, uptime, internal RAM free, PC link, last reset). Stored in the panel's NVS (`gamesw`, `home`, `sleep`, `bright`); the host has no part in it. 0.4.0's NVS key `bomb` is ignored since 0.5.0.
 - **Controls:** the audio output switch and the mic mute, fed by `X`.
 - **Clock:** a big 7-segment HH:MM with a blinking colon and the date row (**DD.MM.YYYY**, dot separators); no seconds since 0.3.0. At the bottom there's a media bar with cover art, title, artist, progress, and prev / play-pause / next buttons. It's hidden when `M{}` arrives, and the clock then centres on the tile.
 - **Stats:** a small clock and the date (**DD.MM.YYYY**, e.g. `Fri 13.11.2026`), network rates, plus the stats from `S`.
 - **Weather:** current conditions, 6 hourly slots and 5 days, fed by `W`.
+- **Gaming (0.5.0+):** only while a game client runs (`G cs2` / `G dota`); with `G none` the tile, its page dot and the swipe past weather are gone. CS2 in a match (`C`): map, match clock, mode and series, both sides' rounds and loss bonus, our K/D/A, MVPs, score and headshot %; the bomb countdown takes the tab while a bomb ticks (`B`). Dota 2 in a match (`D`): game clock and the time to day or night, every timer in its own fixed slot (amber in its last 15 s), Roshan and the Aegis, K/D/A, GPM/XPM, net worth. Labels in Montserrat 20 (#989898), values in Inter 28 with tabular digits (#e0e0e0) on #181818 cards: every value at least 7:1, every label at least 4.5:1 (WCAG). After a match and in the menu: that game's last match (`L`), or "CS2: in menu" / "Dota 2: in menu".
+- **Game auto-switch (0.5.0, a settings switch, on by default):** a game client connecting (`G cs2` or `G dota` after another or none; Dota since 0.5.0-rc6), a Dota match going in progress (a `D` turning `"st":"game"`: brings it back after a swipe away in the menu) or a fresh bomb plant slides the panel to the gaming tab once. A match ending stays there (its summary shows). The client going away (`G none`) slides back to the tile the switch came from, then the tab hides; a bomb's result going away slides back from a bomb's switch. If the owner swiped away from the gaming tab meanwhile, nothing returns and nothing pulls it back. Off, nothing slides in; if the owner is on the gaming tab when the client goes away, the panel slides to weather before the tab hides.
 
 ## Panel behaviour on link loss
 
-If no valid `S` arrives for 5 s, the stats tile greys out its values and the top bar shows the "no PC data" pill in place of the rates. The clock keeps running from the last `T`. Until the first `T` after boot, the clock runs from build time and shows a small grey dot in the clock tile's top-left corner, the same meaning as the spike's red square.
+If no valid `S` arrives for 5 s, the stats tile greys out its values and the top bar shows the "no PC data" pill in place of the rates (and the dimmed link dot in place of the connection health, which comes back with the next `S`). The clock keeps running from the last `T`. Until the first `T` after boot, the clock runs from build time and shows a small grey dot in the clock tile's top-left corner, the same meaning as the spike's red square.
 
 ## Backlight
 
@@ -230,16 +328,17 @@ The source is open-meteo (free, no key), metric units, for the place in the host
 | 95 | lightning F0593 |
 | 96-99 | lightning-rainy F067E |
 
-## Tile order (since 0.4.0)
+## Tile order (since 0.5.0)
 
-Swiping goes left and right across 5 tiles. The panel **boots on the clock** (index 2). Swiping right from the clock reaches the controls, then settings; swiping left reaches stats, then weather. 0.3.0-0.3.4 had no settings tile (controls 0, clock 1, stats 2, weather 3).
+Swiping goes left and right across 6 tiles (5 while no game client runs). The panel **boots on the clock** (index 2). Swiping right from the clock reaches the controls, then settings; swiping left reaches stats, weather, then gaming. 0.4.0 had no gaming tile; 0.3.0-0.3.4 had no settings tile either (controls 0, clock 1, stats 2, weather 3).
 
 | Index | Tile |
 |---|---|
-| 0 | **Settings:** brightness, "Bomb timer", "Back to clock" (after 1 min without touch on another tile, slide to the clock; off by default), "Sleep with PC" (on by default), info. |
+| 0 | **Settings:** brightness, "Game auto-switch" (on by default), "Back to clock" (after 1 min without touch on another tile, slide to the clock; off by default; the gaming tab counts as activity while a game client runs), "Sleep with PC" (on by default), info. |
 | 1 | **Controls:** two big buttons. The output switch shows the current output's icon and label; tap it to go to the next. The mic button is red with microphone-off F036D when muted, and microphone F036C when live. |
 | 2 | **Clock** with the media bar. |
 | 3 | **Stats.** |
 | 4 | **Weather.** |
+| 5 | **Gaming** (0.5.0), only while a game client runs. |
 
 When the mic is muted, a small red mic-off badge shows in a corner on **every** tile.

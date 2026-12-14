@@ -5,8 +5,11 @@
  *   arc      no ink within 3 px of a gauge arc's ink;
  *   clip     every ink inside its card (the nearest bordered rounded ancestor) and inside the screen; a label that
  *            ellipsizes, clips or scrolls (long mode) does that inside its own box, so its ink is checked the same.
- * Ranges are sampled at every distinct string width, not every value. Mid-swipe frames check overlaps only (their
- * tiles cross the screen edge by design). Prints one line per screen; a failing frame is saved as out/sweep_*.rgb565.
+ * Ranges are sampled at every distinct string width, not every value. Prints one line per screen; a failing frame is
+ * saved as out/sweep_*.rgb565.
+ * Menu navigation (0.5.0-rc8/rc9): picker frames collect the picker only (the opaque overlay hides the tiles). Slide
+ * navigation (0.5.0-rc6; sim2_slide): the page dots, and mid-swipe frames that check overlaps only (their tiles cross
+ * the screen edge by design).
  */
 #include <stdarg.h>
 #include "src/core/lv_obj_draw_private.h"
@@ -19,6 +22,7 @@ LV_FONT_DECLARE(font_icon36);
 LV_FONT_DECLARE(font_icon64);
 LV_FONT_DECLARE(font_icon18x);
 LV_FONT_DECLARE(font_icon64x);
+LV_FONT_DECLARE(font_nav48);
 bool bar_mic_shown(void);
 void settings_tile_info(void);
 #define T2358 1795910280 /* Sat 28.11.2026 23:58 (as UTC = local) */
@@ -121,7 +125,7 @@ static void add_ink(lv_obj_t *o, bool text, bool arc)
     k->glyph_cut = false;
     const lv_font_t *f = text ? lv_obj_get_style_text_font(o, 0) : NULL;
     if (f == &font_icon18 || f == &font_icon28 || f == &font_icon36 || f == &font_icon64 || f == &font_icon18x ||
-        f == &font_icon64x) {
+        f == &font_icon64x || f == &font_nav48) {
         const unsigned char *t = (const unsigned char *)lv_label_get_text(o);
         uint32_t cp = t[0] >= 0xF0 ? (t[0] & 7u) << 18 | (t[1] & 63u) << 12 | (t[2] & 63u) << 6 | (t[3] & 63u) : t[0];
         lv_font_glyph_dsc_t g;
@@ -142,9 +146,16 @@ static void add_ink(lv_obj_t *o, bool text, bool arc)
     n_ink++;
 }
 
+#if NAV_SLIDE
+static bool picker_up(void) { return false; } /* no picker; child 1 is the page dots' row */
+#else
+static bool picker_up(void) { return !lv_obj_is_hidden(lv_obj_get_child(lv_screen_active(), 1)); }
+#endif
+
 static void collect(lv_obj_t *o)
 {
     if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) || lv_obj_get_style_opa(o, 0) < LV_OPA_MIN) return;
+    if (o == tv() && picker_up()) return; /* under the opaque picker */
     bool text = lv_obj_check_type(o, &lv_label_class);
     bool arc = lv_obj_check_type(o, &lv_arc_class);
     bool gfx = lv_obj_check_type(o, &lv_bar_class) || lv_obj_check_type(o, &lv_slider_class) ||
@@ -210,7 +221,7 @@ static void sweep_check(const char *screen, unsigned flags, const char *fmt, ...
     sw[s].frames++;
     lv_obj_update_layout(lv_screen_active());
     n_ink = 0;
-    collect(bomb_shown() ? bomb_ov() : lv_screen_active());
+    collect(lv_screen_active());
 
     memset(arc_near, 0, sizeof arc_near);
     for (int i = 0; i < n_ink; i++) {
@@ -428,11 +439,13 @@ static void sweep_stats(void)
  * frames between the clock and its neighbours. */
 static void sweep_bar(void)
 {
-    static const int tiles_[] = {TILE_SETTINGS, TILE_CONTROLS, TILE_STATS, TILE_WEATHER};
-    static const char *names[] = {"settings", "controls", "stats", "weather"};
+    static const int tiles_[] = {TILE_SETTINGS, TILE_CONTROLS, TILE_STATS, TILE_WEATHER, TILE_GAMING};
+    static const char *names[] = {"settings", "controls", "stats", "weather", "gaming"};
+    feed("G dota"); /* the gaming tab there, with its 6th dot */
+    feed("D{\"st\":\"game\",\"c\":1421,\"p\":0,\"dn\":[1,1500],\"t\":[[\"Stack\",1433]],\"ro\":[5],\"k\":[7,2,11]}");
     feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":1,\"micname\":\"HyperX SoloCast\"}");
     time_t base0 = base;
-    for (int t = 0; t < 4; t++) {
+    for (int t = 0; t < 5; t++) {
         tile(tiles_[t]);
         for (int d = 0; d < 7; d++) {
             base = T2358 + d * 86400 - now_ms / 1000; /* 28.11.2026 .. 04.12.2026, 23:58: every weekday */
@@ -447,6 +460,12 @@ static void sweep_bar(void)
         sweep_check(names[t], 0, "bar, stale, mic muted");
         feed(S_REAL);
         run(100);
+    }
+#if NAV_SLIDE
+    feed("G none"); run(1000); /* the 5 dots again */
+    for (int t = 0; t < 4; t++) {
+        tile(tiles_[t]);
+        sweep_check(names[t], 0, "5 page dots");
     }
     base = base0;
     feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0,\"micname\":\"HyperX SoloCast\"}");
@@ -463,6 +482,35 @@ static void sweep_bar(void)
             }
         }
     tile(TILE_CLOCK);
+#else
+    feed("G none"); run(1000); /* 5 pages again */
+    for (int t = 0; t < 4; t++) {
+        tile(tiles_[t]);
+        sweep_check(names[t], 0, "5 pages");
+    }
+    base = base0;
+    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0,\"micname\":\"HyperX SoloCast\"}");
+    /* The picker (0.5.0-rc8/rc9), opened by a swipe up from every page, with and without the gaming tab: its buttons,
+     * names and icons inside their cards, nothing touching. */
+    int gamesw = setting_get(SET_GAMESW);
+    setting_set(SET_GAMESW, 0);
+    for (int g = 0; g < 2; g++) {
+        feed(g ? "G cs2 de_mirage" : "G none");
+        run(500);
+        for (int t = 0; t < TILE_COUNT; t++) {
+            if (t == TILE_GAMING && !g) continue;
+            tile(t);
+            swipe_up();
+            assert(picker_up());
+            sweep_check("picker", 0, "from page %d, %d pages", t, g ? 6 : 5);
+            picker_close();
+            assert(!picker_up());
+        }
+    }
+    feed("G none"); run(500);
+    setting_set(SET_GAMESW, gamesw);
+    tile(TILE_CLOCK);
+#endif
 }
 
 static void sweep_clock(void)
@@ -574,18 +622,17 @@ static void sweep_settings(void)
     }
     settings_tile_info();
     run(1600); /* the brightness writes, before the toggles count theirs */
+    int ys[3] = {GAMESW_CARD_Y, HOME_CARD_Y, SLEEP_CARD_Y};
+    setting_t ss[3] = {SET_GAMESW, SET_HOME, SET_SLEEP};
     for (int k = 0; k < 8; k++) { /* every switch combination */
         int want[3] = {k & 1, (k >> 1) & 1, (k >> 2) & 1};
-        int ys[3] = {BOMB_CARD_Y, HOME_CARD_Y, SLEEP_CARD_Y};
-        setting_t ss[3] = {SET_BOMB, SET_HOME, SET_SLEEP};
         for (int i = 0; i < 3; i++)
             if (setting_get(ss[i]) != want[i]) tap(120, ys[i]);
         run(400);
         sweep_check("settings", 0, "switches %d%d%d", want[0], want[1], want[2]);
     }
-    for (int i = 0; i < 3; i++) /* back to bomb on, home off, sleep off */
-        if (setting_get((setting_t[]){SET_BOMB, SET_HOME, SET_SLEEP}[i]) != (i == 0))
-            tap(120, (int[]){BOMB_CARD_Y, HOME_CARD_Y, SLEEP_CARD_Y}[i]);
+    for (int i = 0; i < 3; i++) /* back to auto-switch on, home off, sleep off */
+        if (setting_get(ss[i]) != (i == 0)) tap(120, ys[i]);
     run(1600);
 }
 
@@ -618,7 +665,8 @@ static void sweep_controls(void)
 
 static void sweep_bomb(void)
 {
-    tile(TILE_STATS);
+    feed("G cs2 de_mirage"); run(1000);
+    tile(TILE_GAMING);
     static const int left[] = {40000, 39950, 20000, 11100, 10300, 10000, 7200, 5200, 1100, 0};
     for (int m = 0; m < 2; m++)
         for (size_t i = 0; i < sizeof left / sizeof left[0]; i++) {
@@ -641,12 +689,104 @@ static void sweep_bomb(void)
     }
 }
 
+/* The gaming tab at its extremes: CS2 live (the longest map and mode, 2-digit rounds, the biggest loss bonus, 3-digit
+ * K/D/A, series, warmup), Dota live (every clock width, 0-8 timers with the longest labels, every Roshan state, the
+ * Aegis, paused, 6-digit damage and healing, missing stats), both last-match summaries at their widest, the menus. */
+/* A gaming tab frame: the layout checks, and every text's contrast (values >= 7:1, labels >= 4.5:1). */
+#define sweep_gaming_check(...)                                                                                          \
+    do {                                                                                                                 \
+        sweep_check("gaming", 0, __VA_ARGS__);                                                                           \
+        if (contrast_walk(gaming())) { printf("  SWEEP gaming [%s]: contrast\n", sweep_what); sw[sw_find("gaming")].clips++; } \
+    } while (0)
+
+static void sweep_gaming(void)
+{
+    feed("G cs2"); run(60);
+    tile(TILE_GAMING);
+    sweep_gaming_check( "cs2 menu");
+    static const char *maps[] = {"de_dust2", "workshop_map_with_a_long_name_31"};
+    static const char *modes[] = {"Competitive", "Arms Race", "Wingman"};
+    for (int k = 0; k < 12; k++) {
+        char c[600];
+        snprintf(c, sizeof c,
+                 "C{\"map\":\"%s\",\"mo\":\"%s\",\"ph\":\"%s\",\"sc\":[%d,%d],\"side\":\"%s\",\"lb\":[%d,%d],\"k\":[%d,%d,%d],"
+                 "\"mvp\":%d,\"pts\":%d,\"hs\":%d%s,\"t\":%d}",
+                 maps[k % 2], modes[k % 3], k % 4 == 3 ? "warmup" : "live", k % 2 ? 99 : 0, k % 3 ? 99 : 7, k % 2 ? "T" : "CT",
+                 k % 2 ? 3400 : 1400, k % 3 ? 3400 : 2900, k % 2 ? 999 : 7, 999, 999, k % 2 ? 999 : 0, k % 2 ? 9999 : 0,
+                 k % 2 ? 100 : 0, k % 3 == 0 ? ",\"ser\":[9,9,9]" : "", k % 2 ? 359999 : 0);
+        feed(c); run(60);
+        sweep_gaming_check( "cs2 live %d", k);
+    }
+    feed("C{\"map\":\"de_dust2\",\"mo\":\"Competitive\",\"ph\":\"live\"}"); run(60);
+    sweep_gaming_check( "cs2 live, nothing but the map");
+    feed("C{}"); run(60);
+    static const char *const results[] = {"win", "loss", "draw", "left", "unfinished", ""};
+    for (int k = 0; k < 6; k++) {
+        char l[1000];
+        snprintf(l, sizeof l,
+                 "L{\"m\":[{\"g\":\"cs2\",\"n\":\"%s\",\"mo\":\"%s\",\"sc\":[99,99],\"r\":\"%s\",\"k\":[999,999,999],\"mvp\":%d,"
+                 "\"hs\":100,\"pts\":%d,\"d\":%d,\"at\":\"28.02.2026 08:08\"},{\"g\":\"dota\",\"n\":\"%s\",\"r\":\"%s\","
+                 "\"k\":[999,999,999],\"x\":[9999,9999],\"lh\":[9999,999],\"nw\":999999,\"hd\":999999,\"hh\":999999,"
+                 "\"d\":%d,\"at\":\"31.12.2026 23:59\"}]}",
+                 k % 2 ? "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" : "de_dust2", k % 2 ? "Arms Race" : "Competitive", results[k],
+                 k % 2 ? 999 : 0, k % 2 ? 99999 : 0, k % 2 ? 99999 : 2710,
+                 k % 2 ? "WWWWWWWWWWWWWWWWWWWWWWW" : "Keeper of the Light", results[k], k % 2 ? 99999 : 3599);
+        feed(l); run(60);
+        sweep_gaming_check( "cs2 last match %d", k);
+    }
+    feed("G dota"); run(60);
+    feed("D{}"); run(60);
+    for (int k = 0; k < 6; k++) {
+        char l[1000];
+        snprintf(l, sizeof l,
+                 "L{\"m\":[{\"g\":\"dota\",\"n\":\"%s\",\"r\":\"%s\",\"k\":[999,999,999],\"x\":[9999,9999],\"lh\":[9999,999],"
+                 "\"nw\":999999,\"hd\":999999,\"hh\":999999,\"d\":%d,\"at\":\"31.12.2026 23:59\"}]}",
+                 k % 2 ? "WWWWWWWWWWWWWWWWWWWWWWW" : "Keeper of the Light", results[k], k % 2 ? 99999 : 3599);
+        feed(l); run(60);
+        sweep_gaming_check( "dota last match %d", k);
+    }
+    feed("L{\"m\":[]}"); run(60);
+    sweep_gaming_check( "dota menu");
+    static const int clocks[] = {-90, 0, 59, 599, 3599, 5999, 7265};
+    static const char *labels[] = {"Power", "Neutral T5", "WWWWWWWWWWWWWWW", "mmmmmmmmmmmmmmm"};
+    for (int k = 0; k < 7 * 4; k++) {
+        int c = clocks[k % 7], v = k / 7;
+        char t[600] = "", d[1100];
+        int n_t = k % 9; /* 0..8 timers */
+        for (int i = 0; i < n_t; i++) {
+            char at[16];
+            if (i % 4 == 3) snprintf(at, sizeof at, "null"); /* nothing coming: a quiet slot */
+            else snprintf(at, sizeof at, "%d", c + (i % 3 == 0 ? 0 : i % 3 == 1 ? 15 : 5999));
+            snprintf(t + strlen(t), sizeof t - strlen(t), "%s[\"%s\",%s]", i ? "," : "", labels[(i + v) % 4], at);
+        }
+        int rk = k % 6;
+        snprintf(d, sizeof d,
+                 "D{\"st\":\"%s\",\"c\":%d,\"p\":%d,\"dn\":[%d,%d],\"t\":[%s],\"ro\":[%d,%d,%d],\"ae\":%d,"
+                 "\"k\":[%d,%d,%d],\"lh\":[%d,%d],\"g\":[%d,%d],\"nw\":%d%s}",
+                 c < 0 ? "pre" : "game", c, k % 5 == 0, k % 2, c + (k % 3 ? 299 : 5999), t, rk, c - 30, c + (k % 2 ? 659 : 5999),
+                 k % 3 ? c + 299 : -1000001, v > 1 ? 999 : 0, v > 1 ? 999 : 0, v > 1 ? 999 : 0, v > 1 ? 9999 : 3,
+                 v > 1 ? 999 : 0, v > 1 ? 9999 : 300, v > 1 ? 9999 : 400, v > 1 ? 999999 : 625,
+                 v == 0 ? "" : v == 1 ? ",\"hd\":12345" : ",\"hd\":999999,\"hh\":999999");
+        assert(strlen(d) < 1024);
+        feed(d); run(60);
+        sweep_gaming_check( "dota %d", k);
+        run(1000); /* the clock ticks on */
+        sweep_gaming_check( "dota %d + 1 s", k);
+    }
+    feed("D{\"st\":\"pick\",\"c\":0,\"p\":0}"); run(60);
+    sweep_gaming_check( "dota hero selection");
+    feed("D{\"st\":\"game\",\"c\":600,\"p\":0}"); run(60);
+    sweep_gaming_check( "dota with nothing but the clock");
+    feed("G none"); run(1000);
+}
+
 /* The mic-muted badge on every tile, and dark/wake. */
 static void sweep_badge_dark(void)
 {
     feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":1,\"micname\":\"HyperX SoloCast\"}");
     feed(S_REAL);
-    static const char *names[] = {"settings", "controls", "clock", "stats", "weather"};
+    static const char *names[] = {"settings", "controls", "clock", "stats", "weather", "gaming"};
+    feed("G cs2 de_mirage"); run(1000);
     for (int t = 0; t < TILE_COUNT; t++) {
         tile(t);
         assert(bar_mic_shown());
@@ -666,6 +806,113 @@ static void sweep_badge_dark(void)
     run(1600);
 }
 
+/* The connection health (0.5.0-rc4) at its widest strings with every other slot at its widest (both rates, every weekday,
+ * the mic badge) on every tile but the clock, and through every distinct width of its two lines on the stats tile.
+ * Runs last: the panel keeps an N until it reboots, so every frame before is the bar without one. The status slots
+ * keep at least 7 px from the time's label (at the widest, "400 ms" with Wednesday's date, both widest rates and the
+ * mic badge: 7 px between the boxes, 10 px between the inks). */
+static int text_w(const lv_font_t *font, const char *fmt, int v)
+{
+    char buf[32];
+    snprintf(buf, sizeof buf, fmt, v);
+    lv_text_attributes_t at;
+    lv_text_attributes_init(&at);
+    return lv_text_get_width(buf, strlen(buf), font, &at);
+}
+
+static int ping_gap_min = 480;
+static void ping_frame(const char *screen, const char *fmt, ...)
+{
+    char what[96];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(what, sizeof what, fmt, ap);
+    va_end(ap);
+    sweep_check(screen, 0, "%s", what);
+    lv_obj_t *bar = tile_bar();
+    lv_area_t t, s;
+    lv_obj_get_coords(lv_obj_get_child(bar, 0), &t);
+    lv_obj_get_coords(lv_obj_get_child(bar, 1), &s);
+    if (s.x1 - t.x2 - 1 < ping_gap_min) ping_gap_min = s.x1 - t.x2 - 1;
+}
+
+static void sweep_ping(void)
+{
+    static const int tiles_[] = {TILE_SETTINGS, TILE_CONTROLS, TILE_STATS, TILE_WEATHER, TILE_GAMING};
+    static const char *names[] = {"settings", "controls", "stats", "weather", "gaming"};
+    int rtts[64], losses[64], wr = 0, wl = 1;
+    int n_rtt = widths(&lv_font_montserrat_16, "%d ms", 0, 999, 1, rtts, 64);
+    int n_loss = widths(&lv_font_montserrat_12, "%d%% loss", 1, 100, 1, losses, 64);
+    for (int i = 0; i < n_rtt; i++)
+        if (text_w(&lv_font_montserrat_16, "%d ms", rtts[i]) > text_w(&lv_font_montserrat_16, "%d ms", wr)) wr = rtts[i];
+    for (int i = 0; i < n_loss; i++)
+        if (text_w(&lv_font_montserrat_12, "%d%% loss", losses[i]) > text_w(&lv_font_montserrat_12, "%d%% loss", wl)) wl = losses[i];
+    char n[32];
+    sv_t v = SV_BASE;
+    v.rx = 999 * 1024.0;
+    v.tx = 9.9 * 1048576;
+    feed("G dota");
+    feed("D{\"st\":\"game\",\"c\":1421,\"p\":0,\"dn\":[1,1500],\"t\":[[\"Stack\",1433]],\"ro\":[5],\"k\":[7,2,11]}");
+    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":1,\"micname\":\"HyperX SoloCast\"}");
+    time_t base0 = base;
+    for (int t = 0; t < 5; t++) {
+        tile(tiles_[t]);
+        for (int d = 0; d < 7; d++) {
+            base = T2358 + d * 86400 - now_ms / 1000; /* every weekday, as sweep_bar() */
+            feed_sv(&v);
+            snprintf(n, sizeof n, "N %d %d", wr, wl);
+            feed(n);
+            run(1100);
+            ping_frame(names[t], "ping %s, day %d, rates", n, d);
+            feed("N off");
+            run(100);
+            ping_frame(names[t], "ping offline, day %d, rates", d);
+        }
+    }
+    tile(TILE_STATS);
+    int wd = 0, wd_w = 0;
+    for (int d = 0; d < 7; d++) { /* the widest date of the seven */
+        static const char wdays[7][4] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+        time_t at = T2358 + d * 86400;
+        struct tm tm;
+        gmtime_r(&at, &tm);
+        char buf[32];
+        snprintf(buf, sizeof buf, "%s %02d.%02d.%04d", wdays[tm.tm_wday], tm.tm_mday, tm.tm_mon + 1, tm.tm_year + 1900);
+        lv_text_attributes_t a;
+        lv_text_attributes_init(&a);
+        int w = lv_text_get_width(buf, strlen(buf), &lv_font_montserrat_16, &a);
+        if (w > wd_w) wd_w = w, wd = d;
+    }
+    base = T2358 + wd * 86400 - now_ms / 1000;
+    for (int i = 0; i < n_rtt; i++) {
+        feed_sv(&v);
+        snprintf(n, sizeof n, "N %d %d", rtts[i], wl);
+        feed(n);
+        run(100);
+        ping_frame("stats", "ping %s", n);
+    }
+    feed_sv(&v);
+    snprintf(n, sizeof n, "N %d %d", wr, wl);
+    feed(n);
+    run(100);
+    shot("w5_bar_ping_widest"); /* every slot at its widest */
+    for (int i = 0; i < n_loss; i++) {
+        feed_sv(&v);
+        snprintf(n, sizeof n, "N %d %d", wr, losses[i]);
+        feed(n);
+        run(100);
+        ping_frame("stats", "ping %s", n);
+    }
+    base = base0;
+    feed("G none");
+    feed("X{\"out\":0,\"outs\":[\"FiiO K5 Pro\",\"Onboard\"],\"icons\":[\"headphones\",\"speaker\"],\"mic\":0,\"micname\":\"HyperX SoloCast\"}");
+    feed(S_REAL);
+    run(1000);
+    printf("  ping: %d RTT widths, %d loss widths, widest \"%d ms\" over \"%d%% loss\"; time to status slots >= %d px\n",
+           n_rtt, n_loss, wr, wl, ping_gap_min);
+    assert(ping_gap_min >= 7);
+}
+
 /* Returns the number of failing checks. */
 static int layout_sweep(void)
 {
@@ -677,7 +924,10 @@ static int layout_sweep(void)
     sweep_settings();
     sweep_controls();
     sweep_bomb();
+    sweep_gaming();
     sweep_badge_dark();
+    ping_test();
+    sweep_ping();
     int bad = 0;
     for (int i = 0; i < n_sw; i++) {
         printf("  %-9s %4d frames, %d overlaps, %d near an arc, %d clipped\n", sw[i].name, sw[i].frames, sw[i].overlaps,

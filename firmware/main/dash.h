@@ -77,6 +77,59 @@ typedef struct {
     } dy[WX_DAYS];
 } weather_t;
 
+/* `G`: the game the gaming tab shows (0.5.0). */
+typedef enum { GAME_NONE, GAME_CS2, GAME_DOTA } game_t;
+
+/* One `D` line (0.5.0): Dota 2 as the gaming tab shows it. Every time is a game-clock second (as `clock`); numbers the
+ * host did not send are DOTA_NA, labels it did not send "". See PROTOCOL.md "The Dota 2 view". */
+#define DOTA_NA (-1000000)
+#define DOTA_LABEL 16 /* the host sends at most 15 bytes */
+#define DOTA_TIMERS 8
+enum { ROSH_UNKNOWN, ROSH_ALIVE, ROSH_GAME, ROSH_EVENT, ROSH_TAP, ROSH_UP }; /* where Roshan's state came from */
+typedef struct {
+    bool match;    /* false for `D{}`: Dota is open, not in a match */
+    char state[8]; /* "pick", "pre", "game", "post" */
+    int clock;     /* map.clock_time when the line was sent; the panel runs it on (not while paused) */
+    bool paused;
+    int day, day_switch; /* 1 day, 0 night; the clock it switches at */
+    int timers_n; /* the toml's timers, each in its own fixed slot */
+    struct {
+        char label[DOTA_LABEL];
+        int at; /* its next occurrence; DOTA_NA: none left (the slot stays, quiet) */
+    } timer[DOTA_TIMERS];
+    int rosh, rosh_a, rosh_b; /* ROSH_*; a respawn window's earliest and latest clock */
+    int aegis;                /* the clock the Aegis expires at */
+    int kills, deaths, assists, gpm, xpm, nw;
+} dota_t;
+
+/* One `C` line (0.5.0): the CS2 match being played. Numbers not sent are DOTA_NA, texts "". */
+typedef struct {
+    bool match; /* false for `C{}`: the menu, or the match is over */
+    char map[32], mode[16], phase[16];
+    int ct, t;       /* rounds won */
+    int side;        /* ours: 0 CT, 1 T, -1 unknown */
+    int lb_ct, lb_t; /* each side's loss bonus if it loses the next round, $ */
+    int k, d, a, mvp, pts, hs; /* ours; hs = headshot % */
+    int ser_ct, ser_t, ser_to; /* series: maps won, maps to win */
+    int len;         /* the match clock (s) when the line was sent; the panel runs it on */
+} cs2_t;
+
+/* One `L` line (0.5.0): the last finished match of each game, newest first; the gaming tab shows them while no game
+ * runs. Numbers not sent are DOTA_NA, texts "". */
+#define MATCHES_MAX 2
+typedef struct {
+    int n; /* 0 = none yet; -1 = no L line came (an older host) */
+    struct {
+        bool dota;       /* else CS2 */
+        char name[32];   /* the hero, or the map */
+        char mode[16];   /* CS2's mode, readable ("Competitive") */
+        char result[12]; /* "win", "loss", "draw", "left", "" */
+        char at[20];     /* when it ended, "DD.MM.YYYY HH:MM" */
+        int dur;         /* s */
+        int k, d, a, gpm, xpm, lh, dn, nw, hd, hh, sc1, sc2, mvp, hs, pts; /* sc1: ours (CT's if ours is unknown) */
+    } m[MATCHES_MAX];
+} matches_t;
+
 /* backlight.c (from bedside/main): GPIO38 through LEDC at 25 kHz, perceptual 0..100, fades monotonically.
  * bl_dark() first (pin low), bl_init() after the panel; dark until the first bl_set(); 100 % holds the pin
  * high (no PWM). The fade timer runs only while fading. bl_set() is safe from any task. */
@@ -92,7 +145,8 @@ int bl_duty_for(float pct); /* the perceptual curve, for the host tests */
 #define BRIGHT_DEFAULT 50 /* nothing stored yet (owner: 100 % is too bright for a dashboard) */
 typedef enum {
     SET_BRIGHT, /* "bright": backlight %, BRIGHT_MIN..BRIGHT_MAX, default BRIGHT_DEFAULT */
-    SET_BOMB,   /* "bomb": the CS2 bomb overlay, 0/1, default 1 */
+    /* "bomb" (0.4.0, the bomb overlay's switch) is retired since 0.5.0: a stored value is left in NVS and ignored */
+    SET_GAMESW, /* "gamesw": slide to the gaming tab when a game starts (and back), 0/1, default 1 (0.5.0) */
     SET_HOME,   /* "home": back to the clock after 1 min without touch, 0/1, default 0 (opt-in) */
     SET_SLEEP,  /* "sleep": dark while the PC is off (`PWR off`, or 60 s without a host line), 0/1, default 1 */
     SET_COUNT
@@ -116,10 +170,17 @@ void ui_show_media(const media_t *m);
 bool ui_show_art(const char *id, int w, int h, const uint8_t *rgb565); /* true = it is on screen */
 void ui_show_audio(const audio_t *a);
 void ui_show_weather(const weather_t *w);
-/* `B planted`: the bomb overlay counts down from c4_ms - elapsed_ms; the defuse hints switch margin_ms early, and a
+/* `B planted`: the gaming tab's bomb countdown from c4_ms - elapsed_ms; the defuse hints switch margin_ms early, and a
  * measured margin is shown as "± x.x s". A repeat re-syncs a running countdown. */
 void ui_bomb_planted(int elapsed_ms, int c4_ms, int margin_ms, bool measured);
-void ui_bomb_clear(const char *result);         /* `B clear`: defused / exploded / over / gone, then back to the tile */
+void ui_bomb_clear(const char *result);         /* `B clear`: defused / exploded / over / gone, shown for 3 s */
+void ui_show_game(game_t game, const char *map); /* `G` (ui_gaming.c) */
+void ui_show_dota(const dota_t *d);              /* `D` (ui_gaming.c) */
+void ui_show_cs2(const cs2_t *c);                /* `C` (ui_gaming.c) */
+void ui_show_matches(const matches_t *m);        /* `L` (ui_gaming.c) */
+void ui_show_net(int rtt_ms, int loss_pct);      /* `N` (ui_bar.c, 0.5.0-rc4): rtt_ms -1 = offline */
+/* The swipe frame times since the last call, as the HEAP line's "fr=... iv=... n=..." (ui.c, 0.5.0-rc5); then starts over. */
+void ui_frame_stats(char *buf, size_t len);
 /* link.c: the PC went off (dark: backlight 0, no redraws, touch ignored) or came back (the clock, then the stored
  * brightness faded in, as at boot). */
 void ui_set_dark(bool dark);

@@ -563,6 +563,7 @@ static const int16_t card_rects[4][4] = {{8, 40, GAUGE_W, GAUGE_H}, {244, 40, GA
 
 void stats_tile_build(lv_obj_t *tile)
 {
+    bar_create(tile);
     cards[0] = ui_card(tile, CARD_RECT(0));
     gauge_build(&cpu, cards[0], ICON_CPU, "CPU");
     threads_build(cards[0]);

@@ -19,6 +19,7 @@ sdkconfig.old
 tools/sim/out/
 tools/sim-bedside/out/
 tools/sim/sim2
+tools/sim/sim2_slide
 tools/sim/soak
 tools/sim-bedside/sim
 *.o
@@ -45,3 +46,5 @@ tools/re/
 tools/sim-bedside/
 tools/provision.py
 tools/sim/obj/
+radio/
+tools/sim-radio/

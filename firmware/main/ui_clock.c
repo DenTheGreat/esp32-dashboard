@@ -267,6 +267,7 @@ void clock_tile_media(const media_t *m)
 
 void clock_tile_build(lv_obj_t *tile)
 {
+    bar_create_sticky(tile); /* the top bar's sticky slots: the mic-muted badge, where the other tiles show it */
     group = ui_box(tile, 0, GROUP_Y_ALONE, 480, GROUP_H);
     lv_obj_set_overflow_visible(group, true); /* the time label's box reaches below the digits */
     date_label = ui_label(group, &font_inter28, C_SOFT, "");

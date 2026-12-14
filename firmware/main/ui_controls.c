@@ -211,6 +211,7 @@ static void clicked(lv_event_t *e)
 
 void controls_tile_build(lv_obj_t *tile)
 {
+    bar_create(tile);
     button_build(&out_btn, tile, CARD_Y, "AUDIO OUTPUT");
     for (int i = 0; i <= CHIPS; i++) {
         lv_obj_t *c = chip_box(out_btn.chips);

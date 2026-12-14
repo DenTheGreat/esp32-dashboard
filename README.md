@@ -2,7 +2,7 @@
 
 A Guition ESP32-4848S040 (a 4" 480x480 touch panel with an ESP32-S3) as a dashboard for a Linux PC, fed over USB
 serial. It shows a clock with what is playing, CPU/GPU/RAM/disk stats, weather, audio output and mic controls, and a
-CS2 bomb timer.
+gaming tab: the CS2 bomb timer, or Dota 2's map timers, Roshan, your hero and match stats.
 
 - `firmware/`: the panel (ESP-IDF 5.5, LVGL 9).
 - `host/esp32dash.py`: the PC side, a systemd user service.
@@ -38,6 +38,11 @@ idf.py -p /dev/ttyUSB0 flash             # first time
 idf.py -p /dev/ttyUSB0 -b 921600 app-flash   # later
 systemctl --user start esp32dash
 ```
+
+Navigation is a build option. The default, **menu**, opens a page picker with a swipe up and switches pages with an
+instant cut on a left/right swipe. **Slide** makes the pages follow the finger, with page dots at the bottom. To pick,
+run `idf.py menuconfig` -> Dashboard -> Navigation before `idf.py build`, or put `CONFIG_DASH_NAV_SLIDE=y` in
+`firmware/sdkconfig.defaults` (it is commented out there) and delete `firmware/sdkconfig` so it is regenerated.
 
 To go back to the stock firmware: `esptool.py -p /dev/ttyUSB0 -b 230400 write_flash 0 stock-16MB.bin`.
 
@@ -158,19 +163,49 @@ orders and renames them.
 open-meteo, no key. Pick the city in `--setup`, or write `[weather]` with `name`, `lat`, `lon` and `tz` in the
 config. Without it the weather tile stays empty; there is no IP geolocation.
 
-## 7. CS2 bomb timer
+## 7. Gaming tab: CS2 and Dota 2
 
-A full-screen countdown when a bomb is planted. It uses Valve's official game state integration: CS2 posts its state
-to the daemon on `127.0.0.1:3911`. Nothing is injected into the game. Copy the cfg into CS2's cfg folder and restart
-CS2 (it reads GSI configs at start):
+The last tile (swipe left past the weather) is there only while CS2 or Dota 2 runs, with a 6th page dot. With "Game
+auto-switch" on (the default, on the settings tile) the panel slides there when CS2 starts, a Dota match begins or a
+bomb is planted; it stays at the end of a match, and slides back to where you were when the game closes, unless you
+swiped somewhere else in the meantime. Both games use Valve's official game state integration: the game posts its state
+to the daemon on `127.0.0.1:3911`. Nothing is injected into the game.
+
+During a match the tab shows: for CS2 the map, match clock, both sides' rounds and loss bonus, and your K/D/A, MVPs,
+score and headshot %; for Dota 2 the game clock, the time to day or night, each timer in its own fixed place (runes,
+lotus, stacks, neutral items, Tormentor; amber in its last 15 s), Roshan's respawn window and the Aegis, and your K/D/A,
+GPM/XPM and net worth. After a match, while the game sits in its menu, it shows that match's summary (a match you leave
+early shows as "Left"); the summaries are kept in `~/.local/state/esp32dash/last_match.json`.
+
+**CS2.** When a bomb is planted, the countdown with the defuse hints takes the tab. Copy the cfg into CS2's cfg folder
+and restart CS2 (it reads GSI configs at start; copy it again after an update of this repo: since 0.5.0 it also asks
+for your own player's state and match stats):
 
 ```sh
 cp host/gamestate_integration_esp32dash.cfg \
    ~/.local/share/Steam/steamapps/common/"Counter-Strike Global Offensive"/game/csgo/cfg/
 ```
 
-(Adjust the path if CS2 lives in another Steam library.) The settings tile can turn the timer off.
-`journalctl --user -u esp32dash | grep cs2` shows whether the game connects.
+(Adjust the path if CS2 lives in another Steam library.) `journalctl --user -u esp32dash | grep cs2` shows whether
+the game connects.
+
+**Dota 2.** Dota needs two steps, then a restart of Dota:
+
+```sh
+DOTA=~/.local/share/Steam/steamapps/common/"dota 2 beta"     # adjust if Dota lives in another Steam library
+mkdir -p "$DOTA/game/dota/cfg/gamestate_integration"
+cp host/gamestate_integration_esp32dash_dota.cfg "$DOTA/game/dota/cfg/gamestate_integration/"
+```
+
+and in Steam: Dota 2 > Properties > General > Launch options, add `-gamestateintegration`. Valve notes that game
+state integration can cost some frame rate; removing the launch option turns it off.
+
+`journalctl --user -u esp32dash | grep dota` shows `dota connected`, and once per match which fields the game sends.
+Roshan's kill and the Aegis pickup come as game events, which start the 8-11 min respawn window and the 5 min Aegis by
+themselves; the "Killed" button on the Roshan row is a fallback ("Clear" undoes it).
+
+The rune, lotus, neutral item, Tormentor, Roshan and Aegis timings are in `host/dota_timers.toml`. Check them after a
+gameplay patch, edit, and `systemctl --user restart esp32dash`.
 
 **Beep sync (optional, needs numpy and scipy).** A player's plant report arrives anywhere from 0.75 s before to
 0.7 s after the fuse really starts, so on its own the timer can be off by that much. The C4's beeps follow a fixed
@@ -193,6 +228,13 @@ outside the game with `parec --monitor-stream`, which is what the game sends to 
 played, recorded to disk or injected, and the capture runs only while a bomb is ticking. The journal shows a
 `bomb beep sync: ...` line for each sync, and an `bomb explosion heard ... vs the beep prediction` line when the
 explosion is heard.
+
+## 7a. Connection health
+
+The top bar shows the median ping to 1.1.1.1 over the last 30 probes ("23 ms", "3% loss" under it while probes are
+lost, "offline" after 5 lost in a row), amber over 80 ms or from 2 % loss, red over 150 ms, from 10 % or offline. The
+daemon sends an ICMP echo every second if `net.ipv4.ping_group_range` lets your user (most distributions do), else
+it times a TCP connect to 1.1.1.1:443 every 2 s. Nothing to configure; the journal says when it goes offline and back.
 
 ## 8. Sleep with PC
 
@@ -232,6 +274,8 @@ tools/test_all.sh
 
 The renders land in `tools/sim/out/` (PNG). The sim needs gcc, zlib and the LVGL sources that `idf.py build`
 downloads into `firmware/managed_components/`; the host tests need `/usr/bin/python3` with pyserial and jeepney.
-`host/test_c4audio.py` tests the beep sync. Its replay part also needs numpy, scipy, a CS2 install and your own
+`host/test_dota.py` tests the Dota side and the routing between the two games. `host/test_net.py` tests the
+connection health with fake sockets (it aborts before any packet could reach 1.1.1.1). `host/test_c4audio.py` tests the beep
+sync. Its replay part also needs numpy, scipy, a CS2 install and your own
 recordings of CS2's audio stream with a `rounds.json` (in `~/.local/share/esp32dash/c4rec/`, or set `C4REC=<dir>`).
 Without them that part is skipped.
